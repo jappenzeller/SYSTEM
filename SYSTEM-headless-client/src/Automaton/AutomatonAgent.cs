@@ -25,6 +25,11 @@ public class AutomatonAgent
     private AutomatonState _currentState = AutomatonState.Idle;
     private readonly Random _random = new();
 
+    // Mining session confirmation tracking (fixes race condition with fast session completion)
+    private bool _miningSessionConfirmed;
+    private ulong? _confirmedSessionId;
+    private ulong? _confirmedSourceId;
+
     // Events
     public event EventHandler<StateTransitionEventArgs>? OnStateTransition;
     public event EventHandler<string>? OnStatusMessage;
@@ -49,6 +54,65 @@ public class AutomatonAgent
         _inventoryTracker = inventoryTracker;
         _config = config ?? new AutomatonConfig();
         _context = new AutomatonContext();
+    }
+
+    /// <summary>
+    /// Initialize event subscriptions. Call this after connection is established.
+    /// </summary>
+    public void Initialize()
+    {
+        var conn = _connection.Conn;
+        if (conn == null)
+        {
+            Console.WriteLine("[Automaton] Cannot initialize - no connection");
+            return;
+        }
+
+        // Subscribe to mining session events for immediate confirmation
+        conn.Db.MiningSession.OnInsert += OnMiningSessionInsert;
+
+        Console.WriteLine("[Automaton] Initialized event subscriptions");
+    }
+
+    /// <summary>
+    /// Handle mining session insert - confirms mining started for this bot
+    /// </summary>
+    private void OnMiningSessionInsert(EventContext ctx, MiningSession session)
+    {
+        var conn = _connection.Conn;
+        if (conn == null)
+        {
+            Console.WriteLine($"[Automaton:Event] Session insert received but no connection");
+            return;
+        }
+
+        // Debug: Log all session inserts
+        Console.WriteLine($"[Automaton:Event] Session {session.SessionId} inserted for source {session.SourceId}, identity match: {session.PlayerIdentity == conn.Identity}");
+
+        // Check if this session is for our bot
+        if (session.PlayerIdentity != conn.Identity)
+        {
+            return;
+        }
+
+        Console.WriteLine($"[Automaton:Event] Our session! State={_currentState}, TargetSource={_context.TargetSourceId}");
+
+        // Check if we're waiting for mining confirmation
+        if (_currentState == AutomatonState.StartMining && _context.TargetSourceId.HasValue)
+        {
+            // Verify this session is for our target source
+            if (session.SourceId == _context.TargetSourceId.Value)
+            {
+                _miningSessionConfirmed = true;
+                _confirmedSessionId = session.SessionId;
+                _confirmedSourceId = session.SourceId;
+                Console.WriteLine($"[Automaton] Mining session {session.SessionId} confirmed for source {session.SourceId}");
+            }
+            else
+            {
+                Console.WriteLine($"[Automaton:Event] Session source {session.SourceId} doesn't match target {_context.TargetSourceId}");
+            }
+        }
     }
 
     /// <summary>
@@ -182,7 +246,17 @@ public class AutomatonAgent
             return;
         }
 
-        // Check if mining already started
+        // FAST PATH: Check if mining session was confirmed via OnInsert event
+        // This handles the race condition where sessions complete before IsMining check
+        if (_miningSessionConfirmed && _confirmedSourceId == _context.TargetSourceId)
+        {
+            Log($"Mining session {_confirmedSessionId} confirmed, proceeding to collect");
+            _context.InventoryCountAtStateEntry = _inventoryTracker.TotalCount;
+            TransitionTo(AutomatonState.CollectPackets, TransitionReason.MiningSessionStarted);
+            return;
+        }
+
+        // FALLBACK: Check if mining is still active (for long-running sessions)
         if (_miningController.IsMining)
         {
             if (_miningController.CurrentSourceId == _context.TargetSourceId)
@@ -194,18 +268,22 @@ public class AutomatonAgent
         }
 
         // Initiate mining if not already pending
-        if (_context.TimeInState < 0.5f)
+        // Use a flag to track if we've already requested mining this state entry
+        if (!_context.MiningStartRequested)
         {
-            // Just entered state, start mining
+            _context.MiningStartRequested = true;
             Log($"Starting mining on source {_context.TargetSourceId}");
             _miningController.StartMiningWithDefaultCrystal(_context.TargetSourceId.Value);
         }
         else if (_context.TimeInState > 5f)
         {
-            // Mining didn't start, maybe source is gone
-            Log("Mining start timeout, returning to FindOrb");
-            _context.ConsecutiveFailures++;
-            TransitionTo(AutomatonState.FindOrb, TransitionReason.MiningStartFailed);
+            // Mining didn't start - only timeout if session was never confirmed
+            if (!_miningSessionConfirmed)
+            {
+                Log("Mining start timeout (no session created), returning to FindOrb");
+                _context.ConsecutiveFailures++;
+                TransitionTo(AutomatonState.FindOrb, TransitionReason.MiningStartFailed);
+            }
         }
     }
 
@@ -435,6 +513,14 @@ public class AutomatonAgent
         _currentState = newState;
         _context.LastTransitionReason = reason;
         _context.ResetForNewState();
+
+        // Reset mining confirmation when entering StartMining state
+        if (newState == AutomatonState.StartMining)
+        {
+            _miningSessionConfirmed = false;
+            _confirmedSessionId = null;
+            _confirmedSourceId = null;
+        }
 
         if (_config.VerboseLogging)
         {

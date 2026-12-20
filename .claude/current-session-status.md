@@ -1,7 +1,7 @@
 # Current Session Status
 
-**Date:** 2026-02-21
-**Status:** ✅ COMPLETE - Tunnel Charging Pipeline Fixed
+**Date:** 2026-02-22
+**Status:** ✅ IN PROGRESS - World Travel & Multi-World Rendering
 **Priority:** HIGH
 **Commit:** Pending
 
@@ -42,7 +42,92 @@
 
 ---
 
-## Latest Session: Server Loop Completion & Automaton FSM (2026-02-21)
+## Latest Session: World Travel & Multi-World Rendering (2026-02-22)
+
+### Overview
+
+Implementing world travel functionality via quantum tunnels and multi-world background rendering.
+
+### Tasks Completed
+
+1. **TunnelTravelTrigger.cs** - New component for player interaction with active tunnels
+   - Attaches to tunnel GameObjects via EnergySpireManager
+   - SphereCollider trigger with 10-unit radius
+   - Checks tunnel status ("Active") before allowing travel
+   - Calls `TravelToWorld` reducer on player collision
+   - Publishes WorldTransitionStartedEvent
+   - File: [TunnelTravelTrigger.cs](SYSTEM-client-3d/Assets/Scripts/Game/TunnelTravelTrigger.cs)
+
+2. **EnergySpireManager Integration** - Wire triggers to tunnels
+   - `CreateTunnelVisualization()` now attaches TunnelTravelTrigger component
+   - `UpdateTunnelVisualization()` calls `UpdateTunnelData()` on trigger
+   - Triggers receive status updates (Inactive → Charging → Active)
+   - File: [EnergySpireManager.cs](SYSTEM-client-3d/Assets/Scripts/Game/EnergySpireManager.cs)
+
+3. **WorldManager Context Handshake** - Fixed scene initialization
+   - WorldManager now reads `GameData.CurrentWorldCoords` on initialize
+   - Subscribes to WorldTransitionStartedEvent
+   - Properly loads world when arriving via tunnel travel
+   - File: [WorldManager.cs](SYSTEM-client-3d/Assets/Scripts/Game/WorldManager.cs)
+
+4. **NeighborWorldRenderer.cs** - Background world visualization
+   - Renders 26 neighboring worlds as small spheres in the sky
+   - Connected worlds (via active tunnels) have distinct highlighting
+   - Pulsing animation for connected worlds
+   - Billboard labels showing coordinates
+   - File: [NeighborWorldRenderer.cs](SYSTEM-client-3d/Assets/Scripts/Game/NeighborWorldRenderer.cs)
+
+5. **Automaton Player Visibility** - Verified
+   - PlayerTracker handles all players from Player table
+   - No filtering that would exclude bots/automatons
+   - Automatons spawn with remote player prefab (non-local identity)
+
+### Architecture
+
+**Tunnel Travel Flow:**
+```
+Player enters tunnel trigger (OnTriggerEnter)
+    → Check isActive (tunnel.TunnelStatus == "Active")
+    → Check ConnectedToWorld has value
+    → Call conn.Reducer.TravelToWorld(connectedWorld)
+    → GameData.SetCurrentWorldCoords(connectedWorld)
+    → Publish WorldTransitionStartedEvent
+    → SceneTransitionManager.TransitionToWorld()
+    → Scene loads
+    → WorldManager.Initialize() reads GameData.CurrentWorldCoords
+    → WorldManager.LoadWorld(coords)
+```
+
+**Neighbor World Rendering:**
+```
+WorldLoadedEvent received
+    → Generate 26 neighbor coordinates (3x3x3 minus center)
+    → Create sphere primitives at scaled display distance (500 units)
+    → Subscribe to QuantumTunnelUpdatedEvent
+    → Update connected world visuals when tunnels activate
+    → Pulse animation for connected worlds
+```
+
+### Files Created
+
+- [TunnelTravelTrigger.cs](SYSTEM-client-3d/Assets/Scripts/Game/TunnelTravelTrigger.cs)
+- [NeighborWorldRenderer.cs](SYSTEM-client-3d/Assets/Scripts/Game/NeighborWorldRenderer.cs)
+
+### Files Modified
+
+- [EnergySpireManager.cs](SYSTEM-client-3d/Assets/Scripts/Game/EnergySpireManager.cs) - Add trigger to tunnels
+- [WorldManager.cs](SYSTEM-client-3d/Assets/Scripts/Game/WorldManager.cs) - Context handshake fix
+
+### Next Steps
+
+1. Build and test in Unity
+2. Verify tunnel travel with active tunnel
+3. Test neighbor world rendering
+4. Commit changes
+
+---
+
+## Previous Session: Server Loop Completion & Automaton FSM (2026-02-21)
 
 ### Overview
 
@@ -221,6 +306,87 @@ SELECT tunnel_id, cardinal_direction, ring_charge, tunnel_status FROM quantum_tu
 ### Full Pipeline Confirmed
 
 Mine packets → Transfer to storage → Route through sphere → Charge tunnel ✅
+
+---
+
+## Multi-Agent Stress Test - FIXED (2026-02-22)
+
+### Overview
+
+Ran 3 simultaneous automaton agents to test multi-bot coordination and achieved **100% tunnel charge with successful activation**.
+
+### Bug Fix Applied
+
+**Problem:** Mining start timeout race condition - bots stuck in `StartMining → FindOrb` loop.
+
+**Root Cause:** `TickStartMining()` used `TimeInState < 0.5f` check which often missed the first tick, and relied on `IsMining` which checks `IsActive == true` but sessions completed too quickly.
+
+**Solution:** Two-part fix in `AutomatonAgent.cs`:
+
+1. **Subscribe to MiningSession.OnInsert** - Immediately confirms mining session creation
+2. **Use MiningStartRequested flag** - Tracks whether mining was requested this state entry
+
+**Files Modified:**
+- `AutomatonAgent.cs` - Added `OnMiningSessionInsert` handler, `Initialize()` method, confirmation flags
+- `AutomatonState.cs` - Added `MiningStartRequested` flag to context
+- `AutomatonRunner.cs` - Call `_agent.Initialize()` in `Enable()`
+
+### Successful Test Results
+
+| Metric | Value |
+|--------|-------|
+| Bots launched | 3 |
+| North tunnel charge | **100%** |
+| Tunnel status | **Active** |
+| activate_tunnel fired | **YES** |
+| World connected | (0,0,0) → (0,1,0) |
+| Test duration | ~2 minutes |
+
+### Server Log Confirmation
+
+```
+=== ACTIVATE_TUNNEL START ===
+Tunnel 1 activated! Connected WorldCoords { x: 0, y: 0, z: 0 } → WorldCoords { x: 0, y: 1, z: 0 }
+=== ACTIVATE_TUNNEL END ===
+```
+
+### Launch Configuration
+
+```bash
+# Pre-build to avoid compilation lock contention
+dotnet build --configuration Debug
+
+# Launch 3 bots with unique credentials and token files
+dotnet run --no-build bot1 1234 Bot1 --AutomatonMode=true --AutomatonBotName=Bot1 --Storage:TokenFilePath=.token-bot1 --Twitch:Enabled=false --Discord:Enabled=false --Mcp:Enabled=false
+dotnet run --no-build bot2 1234 Bot2 --AutomatonMode=true --AutomatonBotName=Bot2 --Storage:TokenFilePath=.token-bot2 --Twitch:Enabled=false --Discord:Enabled=false --Mcp:Enabled=false
+dotnet run --no-build bot3 1234 Bot3 --AutomatonMode=true --AutomatonBotName=Bot3 --Storage:TokenFilePath=.token-bot3 --Twitch:Enabled=false --Discord:Enabled=false --Mcp:Enabled=false
+```
+
+### Full Pipeline Verified
+
+1. ✅ Mining session confirmation via OnInsert event
+2. ✅ Packet extraction and collection
+3. ✅ Storage device creation
+4. ✅ Transfer to storage via distribution sphere
+5. ✅ Tunnel charging from 0% to 100%
+6. ✅ `activate_tunnel` reducer fired
+7. ✅ Tunnel status: Charging → Active
+8. ✅ World connection established
+
+### Test Commands
+
+```bash
+# Reset and spawn orbs
+spacetime delete system --server local --yes
+spacetime publish system --server local
+spacetime call system spawn_debug_orbs '""' 50 5.0 200 150 180 120 160 140
+
+# Monitor tunnel charges
+spacetime sql system "SELECT tunnel_id, cardinal_direction, ring_charge, tunnel_status FROM quantum_tunnel WHERE ring_charge > 0"
+
+# Check for tunnel activation in logs
+spacetime logs system 2>&1 | grep -i activate
+```
 
 ---
 

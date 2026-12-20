@@ -2,3 +2,4 @@
 .qai-token
 bin/
 obj/
+.token-bot*

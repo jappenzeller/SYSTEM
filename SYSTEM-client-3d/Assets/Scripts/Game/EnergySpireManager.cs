@@ -330,10 +330,14 @@ namespace SYSTEM.Game
 
             tunnelObj.name = $"Tunnel_{tunnel.TunnelId}_{tunnel.CardinalDirection}";
 
+            // Attach travel trigger component for player interaction
+            var travelTrigger = tunnelObj.AddComponent<TunnelTravelTrigger>();
+            travelTrigger.Initialize(tunnel);
+
             activeTunnels[tunnel.TunnelId] = tunnelObj;
 
             SystemDebug.Log(SystemDebug.Category.SpireVisualization,
-                $"Created quantum tunnel {tunnel.TunnelId} at {tunnel.CardinalDirection} with charge {tunnel.RingCharge}%");
+                $"Created quantum tunnel {tunnel.TunnelId} at {tunnel.CardinalDirection} with charge {tunnel.RingCharge}% status={tunnel.TunnelStatus}");
         }
 
         #endregion
@@ -395,8 +399,15 @@ namespace SYSTEM.Game
                 }
             }
 
+            // Update the travel trigger with new tunnel data (especially status changes)
+            var travelTrigger = tunnelObj.GetComponent<TunnelTravelTrigger>();
+            if (travelTrigger != null)
+            {
+                travelTrigger.UpdateTunnelData(tunnel);
+            }
+
             SystemDebug.Log(SystemDebug.Category.SpireVisualization,
-                $"Updated tunnel {tunnel.TunnelId} charge to {tunnel.RingCharge}%");
+                $"Updated tunnel {tunnel.TunnelId} charge to {tunnel.RingCharge}% status={tunnel.TunnelStatus}");
         }
 
         #endregion

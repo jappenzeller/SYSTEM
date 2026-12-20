@@ -161,13 +161,32 @@ namespace SYSTEM.Game
         // Subscribe to EventBus for proper initialization
         GameEventBus.Instance.Subscribe<LocalPlayerReadyEvent>(OnLocalPlayerReadyEvent);
         GameEventBus.Instance.Subscribe<SceneLoadedEvent>(OnSceneLoadedEvent);
+        GameEventBus.Instance.Subscribe<WorldTransitionStartedEvent>(OnWorldTransitionStartedEvent);
 
         // UnityEngine.Debug.Log($"[WorldManager] Initialized. GameManager connected: {GameManager.IsConnected()}");
         // UnityEngine.Debug.Log($"[WorldManager] PlayerTracker found: {playerTracker != null}");
         
         // Mark as initialized
         isInitialized = true;
-        
+
+        // Check if GameData already has world coordinates (e.g., from tunnel travel)
+        // This handles the case where scene was loaded due to world travel
+        if (GameData.Instance != null)
+        {
+            WorldCoords gameDataCoords = GameData.Instance.GetCurrentWorldCoords();
+            if (gameDataCoords != null)
+            {
+                Log($"GameData has world coords: ({gameDataCoords.X},{gameDataCoords.Y},{gameDataCoords.Z})");
+
+                // Load the world from GameData if not already loaded
+                if (currentWorldCoords == null || !IsSameWorldCoords(currentWorldCoords, gameDataCoords))
+                {
+                    Log("Loading world from GameData.CurrentWorldCoords (context handshake)");
+                    LoadWorld(gameDataCoords);
+                }
+            }
+        }
+
         // Pure event-driven: We wait for PlayerTracker to tell us about the local player
         // UnityEngine.Debug.Log("[WorldManager] Initialization complete, waiting for events...");
     }
@@ -181,6 +200,7 @@ namespace SYSTEM.Game
         {
             GameEventBus.Instance.Unsubscribe<LocalPlayerReadyEvent>(OnLocalPlayerReadyEvent);
             GameEventBus.Instance.Unsubscribe<SceneLoadedEvent>(OnSceneLoadedEvent);
+            GameEventBus.Instance.Unsubscribe<WorldTransitionStartedEvent>(OnWorldTransitionStartedEvent);
         }
     }
     
@@ -245,6 +265,20 @@ namespace SYSTEM.Game
         // Scene loaded - PlayerTracker will handle player discovery and fire events
         // We just wait for OnPlayerJoinedWorld events
         Log("Scene loaded - waiting for PlayerTracker events");
+    }
+
+    void OnWorldTransitionStartedEvent(WorldTransitionStartedEvent evt)
+    {
+        // Player is transitioning to a new world via tunnel travel
+        Log($"World transition started: ({evt.FromWorld.X},{evt.FromWorld.Y},{evt.FromWorld.Z}) -> ({evt.ToWorld.X},{evt.ToWorld.Y},{evt.ToWorld.Z})");
+
+        // If transitioning within same scene (no scene change), load the new world directly
+        // The SceneTransitionManager will handle actual scene transitions
+        if (!SceneTransitionManager.Instance?.IsTransitioning ?? true)
+        {
+            // No scene transition in progress - this might be a same-world reload or test
+            LoadWorld(evt.ToWorld);
+        }
     }
 
     // ============================================================================

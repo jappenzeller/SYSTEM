@@ -158,12 +158,18 @@ public class AutomatonContext
     public bool StorageCreationAttempted { get; set; }
 
     /// <summary>
+    /// Whether mining start was requested in current StartMining state
+    /// </summary>
+    public bool MiningStartRequested { get; set; }
+
+    /// <summary>
     /// Reset context for a new state
     /// </summary>
     public void ResetForNewState()
     {
         StateEnteredAt = DateTime.UtcNow;
         StorageCreationAttempted = false;
+        MiningStartRequested = false;
     }
 
     /// <summary>

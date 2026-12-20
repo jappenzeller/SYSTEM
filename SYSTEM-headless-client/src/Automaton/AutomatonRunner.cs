@@ -75,6 +75,9 @@ public class AutomatonRunner
         _enabled = true;
         Console.WriteLine("[AutomatonRunner] Enabled");
 
+        // Initialize event subscriptions for mining session confirmation
+        _agent.Initialize();
+
         if (_config.AutomationEnabled)
         {
             _agent.Start();
