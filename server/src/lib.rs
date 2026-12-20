@@ -1,7 +1,8 @@
 //! SYSTEM server module, slice 1: identity and position.
 //!
-//! The SpacetimeDB identity is the account. A `player` row is keyed by identity
-//! and is never deleted: offline players are kept (persistent world).
+//! The SpacetimeDB identity is the account. A `player` row is keyed by identity,
+//! is created only by the `join` reducer, and is never deleted: offline players
+//! are kept (persistent world).
 //! Rows are only ever changed with primary-key updates.
 
 use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, Timestamp};
@@ -61,46 +62,73 @@ pub struct Player {
     pub last_seen: Timestamp,
 }
 
+/// A connection alone never creates a row: only `join` does. Unknown
+/// identities (the CLI, non-playing connections) are ignored here.
 #[spacetimedb::reducer(client_connected)]
 pub fn client_connected(ctx: &ReducerContext) {
     let sender = ctx.sender();
     if let Some(existing) = ctx.db.player().identity().find(sender) {
         ctx.db.player().identity().update(Player { online: true, ..existing });
         log::info!("player {sender} reconnected");
-        return;
     }
+}
+
+#[spacetimedb::reducer(client_disconnected)]
+pub fn client_disconnected(ctx: &ReducerContext) {
+    let sender = ctx.sender();
+    if let Some(existing) = ctx.db.player().identity().find(sender) {
+        ctx.db.player().identity().update(Player {
+            online: false,
+            last_seen: ctx.timestamp,
+            ..existing
+        });
+    }
+}
+
+/// Creates the caller's player row. The only way a row is created.
+#[spacetimedb::reducer]
+pub fn join(ctx: &ReducerContext, name: String) -> Result<(), String> {
+    let sender = ctx.sender();
+    if ctx.db.player().identity().find(sender).is_some() {
+        return Err("already joined".to_string());
+    }
+    let name = validate_name(ctx, sender, &name)?;
 
     let (position, rotation) = spawn_pose(ctx);
     ctx.db.player().insert(Player {
         identity: sender,
-        name: None,
+        name: Some(name.clone()),
         world: WorldCoords::GENESIS,
         position,
         rotation,
         online: true,
         last_seen: ctx.timestamp,
     });
-    log::info!("new player {sender} spawned at ({:.2}, {:.2}, {:.2})", position.x, position.y, position.z);
+    log::info!(
+        "player {sender} joined as '{name}' at ({:.2}, {:.2}, {:.2})",
+        position.x, position.y, position.z
+    );
+    Ok(())
 }
 
-#[spacetimedb::reducer(client_disconnected)]
-pub fn client_disconnected(ctx: &ReducerContext) {
-    let sender = ctx.sender();
-    match ctx.db.player().identity().find(sender) {
-        Some(existing) => {
-            ctx.db.player().identity().update(Player {
-                online: false,
-                last_seen: ctx.timestamp,
-                ..existing
-            });
-        }
-        None => log::warn!("disconnect from {sender} with no player row"),
-    }
-}
-
+/// Renames the caller. Requires an existing row (see `join`).
 #[spacetimedb::reducer]
 pub fn set_name(ctx: &ReducerContext, name: String) -> Result<(), String> {
     let sender = ctx.sender();
+    let name = validate_name(ctx, sender, &name)?;
+    let existing = ctx
+        .db
+        .player()
+        .identity()
+        .find(sender)
+        .ok_or("No player row for this identity")?;
+    ctx.db.player().identity().update(Player { name: Some(name), ..existing });
+    Ok(())
+}
+
+/// Shared name rules for `join` and `set_name`: trimmed, 3 to 20 characters,
+/// unique case-insensitively among other players. Returns the trimmed name.
+fn validate_name(ctx: &ReducerContext, sender: Identity, name: &str) -> Result<String, String> {
     let name = name.trim().to_string();
     let chars = name.chars().count();
     if !(NAME_MIN_CHARS..=NAME_MAX_CHARS).contains(&chars) {
@@ -108,14 +136,6 @@ pub fn set_name(ctx: &ReducerContext, name: String) -> Result<(), String> {
             "Name must be {NAME_MIN_CHARS} to {NAME_MAX_CHARS} characters, got {chars}"
         ));
     }
-
-    let existing = ctx
-        .db
-        .player()
-        .identity()
-        .find(sender)
-        .ok_or("No player row for this identity")?;
-
     let lowered = name.to_lowercase();
     let taken = ctx.db.player().iter().any(|p| {
         p.identity != sender && p.name.as_deref().is_some_and(|n| n.to_lowercase() == lowered)
@@ -123,9 +143,7 @@ pub fn set_name(ctx: &ReducerContext, name: String) -> Result<(), String> {
     if taken {
         return Err(format!("Name '{name}' is already taken"));
     }
-
-    ctx.db.player().identity().update(Player { name: Some(name), ..existing });
-    Ok(())
+    Ok(name)
 }
 
 #[spacetimedb::reducer]

@@ -49,11 +49,23 @@ var conn = DbConnection.Builder()
     })
     .Build();
 
-conn.Reducers.OnSetName += (ctx, name) =>
+bool joinSent = false;
+bool doubleJoinSent = false;
+
+conn.Reducers.OnJoin += (ctx, name) =>
 {
     if (ctx.Event.CallerIdentity != myIdentity) return;
-    if (ctx.Event.Status is Status.Failed(var reason)) Log($"set_name(\"{name}\") failed: {reason}");
-    else if (ctx.Event.Status is Status.Committed) Log($"Name set to \"{name}\".");
+    if (ctx.Event.Status is Status.Committed)
+    {
+        Log($"join(\"{name}\") committed.");
+    }
+    else if (ctx.Event.Status is Status.Failed(var reason))
+    {
+        Log($"join(\"{name}\") failed: {reason}");
+        // A failed first join leaves the bot without a row: nothing to do but stop.
+        // The test double join is expected to fail, so keep running.
+        if (!doubleJoinSent) { running = false; exitCode = 1; }
+    }
 };
 conn.Reducers.OnUpdatePosition += (ctx, _, _) =>
 {
@@ -84,12 +96,24 @@ while (running)
     {
         if (walker is null)
         {
+            // Positions are sent only once the bot's own row exists.
             if (conn.Db.Player.Identity.Find(me) is Player row)
             {
-                Log($"Player row found. Name: {row.Name ?? "(none)"}.");
-                if (row.Name is null) conn.Reducers.SetName(config.BotName);
+                Log($"Player row found. Name: {row.Name ?? "(none)"}. Position: ({row.Position.X:F2}, {row.Position.Y:F2}, {row.Position.Z:F2}).");
                 walker = new SphereWalker(new(row.Position.X, row.Position.Y, row.Position.Z), new Random());
                 lastPlayerLog = now;
+                if (config.TestDoubleJoin && !doubleJoinSent)
+                {
+                    doubleJoinSent = true;
+                    Log($"TestDoubleJoin: calling join(\"{config.BotName}\") again; expecting \"already joined\".");
+                    conn.Reducers.Join(config.BotName);
+                }
+            }
+            else if (!joinSent)
+            {
+                joinSent = true;
+                Log($"No player row; calling join(\"{config.BotName}\").");
+                conn.Reducers.Join(config.BotName);
             }
         }
         else

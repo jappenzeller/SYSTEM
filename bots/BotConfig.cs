@@ -11,4 +11,6 @@ public sealed class BotConfig
     public float WalkSpeed { get; set; } = 10f;
     /// <summary>How many times per second to send update_position.</summary>
     public float PositionHz { get; set; } = 10f;
+    /// <summary>Test only: once the bot's row exists, call join again and log the expected "already joined" error.</summary>
+    public bool TestDoubleJoin { get; set; } = false;
 }
