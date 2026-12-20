@@ -149,7 +149,7 @@ The local server is left running. `bot1.token` and `bot2.token` stay in `bots/` 
 | Commit | Subject |
 |---|---|
 | `d8595d1aca23b8bec57eb21ca77ce0f4c15dea85` | Slice 1: server and bots on SpacetimeDB 2.19.0 (identity + position) |
-| (next) | Add slice 1 resume report (this file) |
+| `741a38c` | Add slice 1 resume report (this file) |
 
 Files in the slice commit:
 
@@ -180,4 +180,12 @@ server/rust-toolchain.toml
 server/src/lib.rs
 ```
 
-Push output is appended below after pushing.
+Push output:
+
+```
+$ git push origin main
+To github.com:jappenzeller/SYSTEM.git
+   9fdbcad..741a38c  main -> main
+```
+
+Afterwards, `git log origin/main..HEAD` was empty. A final commit adds this push output to the report.
