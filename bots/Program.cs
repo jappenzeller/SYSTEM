@@ -1,0 +1,134 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Configuration;
+using SpacetimeDB;
+using SpacetimeDB.Types;
+using SystemBots;
+
+var config = new ConfigurationBuilder()
+    .SetBasePath(AppContext.BaseDirectory)
+    .AddJsonFile("appsettings.json", optional: true)
+    .AddJsonFile("appsettings.local.json", optional: true)
+    .AddCommandLine(args)
+    .Build()
+    .Get<BotConfig>() ?? new BotConfig();
+
+string Tag() => $"[{config.BotName}]";
+void Log(string message) => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {Tag()} {message}");
+
+string? savedToken = File.Exists(config.TokenFile) ? File.ReadAllText(config.TokenFile).Trim() : null;
+Log(savedToken is null
+    ? $"No token file at {Path.GetFullPath(config.TokenFile)}; connecting as a new identity."
+    : $"Using token from {Path.GetFullPath(config.TokenFile)}.");
+
+Identity? myIdentity = null;
+bool subscriptionReady = false;
+bool running = true;
+int exitCode = 0;
+
+var conn = DbConnection.Builder()
+    .WithUri(config.ServerUrl)
+    .WithDatabaseName(config.Database)
+    .WithToken(savedToken)
+    .OnConnect((c, identity, token) =>
+    {
+        myIdentity = identity;
+        File.WriteAllText(config.TokenFile, token);
+        Log($"Connected as identity {identity}.");
+
+        c.SubscriptionBuilder()
+            .OnApplied(_ => subscriptionReady = true)
+            .OnError((_, e) => { Log($"Subscription error: {e.Message}"); running = false; exitCode = 1; })
+            .AddQuery(q => q.From.Player())
+            .Subscribe();
+    })
+    .OnConnectError(e => { Log($"Connection failed: {e.Message}"); running = false; exitCode = 1; })
+    .OnDisconnect((_, e) =>
+    {
+        Log(e is null ? "Disconnected." : $"Disconnected with error: {e.Message}");
+        running = false;
+    })
+    .Build();
+
+conn.Reducers.OnSetName += (ctx, name) =>
+{
+    if (ctx.Event.CallerIdentity != myIdentity) return;
+    if (ctx.Event.Status is Status.Failed(var reason)) Log($"set_name(\"{name}\") failed: {reason}");
+    else if (ctx.Event.Status is Status.Committed) Log($"Name set to \"{name}\".");
+};
+conn.Reducers.OnUpdatePosition += (ctx, _, _) =>
+{
+    if (ctx.Event.CallerIdentity == myIdentity && ctx.Event.Status is Status.Failed(var reason))
+        Log($"update_position failed: {reason}");
+};
+
+Console.CancelKeyPress += (_, e) =>
+{
+    e.Cancel = true;
+    running = false;
+};
+
+var clock = Stopwatch.StartNew();
+double lastTick = 0, lastSend = 0, lastPlayerLog = 0;
+double sendInterval = 1.0 / Math.Max(config.PositionHz, 0.1f);
+SphereWalker? walker = null;
+
+while (running)
+{
+    conn.FrameTick();
+
+    double now = clock.Elapsed.TotalSeconds;
+    float dt = (float)(now - lastTick);
+    lastTick = now;
+
+    if (subscriptionReady && myIdentity is Identity me)
+    {
+        if (walker is null)
+        {
+            if (conn.Db.Player.Identity.Find(me) is Player row)
+            {
+                Log($"Player row found. Name: {row.Name ?? "(none)"}.");
+                if (row.Name is null) conn.Reducers.SetName(config.BotName);
+                walker = new SphereWalker(new(row.Position.X, row.Position.Y, row.Position.Z), new Random());
+                lastPlayerLog = now;
+            }
+        }
+        else
+        {
+            walker.Step(config.WalkSpeed, dt);
+
+            if (now - lastSend >= sendInterval)
+            {
+                lastSend = now;
+                var p = walker.Position;
+                var r = walker.Rotation;
+                conn.Reducers.UpdatePosition(new Vec3(p.X, p.Y, p.Z), new Quat(r.X, r.Y, r.Z, r.W));
+            }
+
+            if (now - lastPlayerLog >= 10)
+            {
+                lastPlayerLog = now;
+                var online = conn.Db.Player.Iter()
+                    .Where(pl => pl.Online)
+                    .Select(pl => pl.Name ?? pl.Identity.ToString()[..8])
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                Log($"Online ({online.Count}): {string.Join(", ", online)}");
+            }
+        }
+    }
+
+    Thread.Sleep(10);
+}
+
+if (conn.IsActive)
+{
+    conn.Disconnect();
+    var deadline = clock.Elapsed.TotalSeconds + 2;
+    while (clock.Elapsed.TotalSeconds < deadline && conn.IsActive)
+    {
+        conn.FrameTick();
+        Thread.Sleep(10);
+    }
+}
+
+return exitCode;

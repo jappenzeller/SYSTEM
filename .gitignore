@@ -42,3 +42,11 @@ SYSTEM-headless-client/appsettings.local.json
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# Rebuild (slice 1+)
+server/target/
+bots/bin/
+bots/obj/
+bots/*.token
+*.token
+bots/appsettings.local.json

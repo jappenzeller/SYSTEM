@@ -1,0 +1,170 @@
+//! SYSTEM server module, slice 1: identity and position.
+//!
+//! The SpacetimeDB identity is the account. A `player` row is keyed by identity
+//! and is never deleted: offline players are kept (persistent world).
+//! Rows are only ever changed with primary-key updates.
+
+use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, Timestamp};
+
+/// World geometry and spawn rule constants. Positions are world-local.
+pub mod consts {
+    /// Radius of a world sphere, in units.
+    pub const WORLD_RADIUS: f32 = 300.0;
+    /// New players spawn within this arc distance (units) of the north pole (+Y).
+    pub const SPAWN_CAP_ARC: f32 = 30.0;
+    /// Spawn height above the sphere surface, in units.
+    pub const SPAWN_HEIGHT: f32 = 1.0;
+    /// Player names: allowed length in characters, after trimming.
+    pub const NAME_MIN_CHARS: usize = 3;
+    pub const NAME_MAX_CHARS: usize = 20;
+}
+
+use consts::*;
+
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldCoords {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+impl WorldCoords {
+    pub const GENESIS: WorldCoords = WorldCoords { x: 0, y: 0, z: 0 };
+}
+
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq)]
+pub struct Quat {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+#[spacetimedb::table(accessor = player, public)]
+pub struct Player {
+    #[primary_key]
+    pub identity: Identity,
+    pub name: Option<String>,
+    /// Always genesis (0,0,0) in slice 1.
+    pub world: WorldCoords,
+    /// World-local: relative to the center of `world`.
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub online: bool,
+    pub last_seen: Timestamp,
+}
+
+#[spacetimedb::reducer(client_connected)]
+pub fn client_connected(ctx: &ReducerContext) {
+    let sender = ctx.sender();
+    if let Some(existing) = ctx.db.player().identity().find(sender) {
+        ctx.db.player().identity().update(Player { online: true, ..existing });
+        log::info!("player {sender} reconnected");
+        return;
+    }
+
+    let (position, rotation) = spawn_pose(ctx);
+    ctx.db.player().insert(Player {
+        identity: sender,
+        name: None,
+        world: WorldCoords::GENESIS,
+        position,
+        rotation,
+        online: true,
+        last_seen: ctx.timestamp,
+    });
+    log::info!("new player {sender} spawned at ({:.2}, {:.2}, {:.2})", position.x, position.y, position.z);
+}
+
+#[spacetimedb::reducer(client_disconnected)]
+pub fn client_disconnected(ctx: &ReducerContext) {
+    let sender = ctx.sender();
+    match ctx.db.player().identity().find(sender) {
+        Some(existing) => {
+            ctx.db.player().identity().update(Player {
+                online: false,
+                last_seen: ctx.timestamp,
+                ..existing
+            });
+        }
+        None => log::warn!("disconnect from {sender} with no player row"),
+    }
+}
+
+#[spacetimedb::reducer]
+pub fn set_name(ctx: &ReducerContext, name: String) -> Result<(), String> {
+    let sender = ctx.sender();
+    let name = name.trim().to_string();
+    let chars = name.chars().count();
+    if !(NAME_MIN_CHARS..=NAME_MAX_CHARS).contains(&chars) {
+        return Err(format!(
+            "Name must be {NAME_MIN_CHARS} to {NAME_MAX_CHARS} characters, got {chars}"
+        ));
+    }
+
+    let existing = ctx
+        .db
+        .player()
+        .identity()
+        .find(sender)
+        .ok_or("No player row for this identity")?;
+
+    let lowered = name.to_lowercase();
+    let taken = ctx.db.player().iter().any(|p| {
+        p.identity != sender && p.name.as_deref().is_some_and(|n| n.to_lowercase() == lowered)
+    });
+    if taken {
+        return Err(format!("Name '{name}' is already taken"));
+    }
+
+    ctx.db.player().identity().update(Player { name: Some(name), ..existing });
+    Ok(())
+}
+
+#[spacetimedb::reducer]
+pub fn update_position(ctx: &ReducerContext, position: Vec3, rotation: Quat) -> Result<(), String> {
+    let existing = ctx
+        .db
+        .player()
+        .identity()
+        .find(ctx.sender())
+        .ok_or("No player row for this identity")?;
+    ctx.db.player().identity().update(Player { position, rotation, ..existing });
+    Ok(())
+}
+
+/// A random spawn point, uniform over the spherical cap of arc length
+/// `SPAWN_CAP_ARC` around the north pole (+Y), `SPAWN_HEIGHT` above the surface.
+/// The rotation turns +Y onto the surface normal.
+fn spawn_pose(ctx: &ReducerContext) -> (Vec3, Quat) {
+    let u: f32 = ctx.random();
+    let v: f32 = ctx.random();
+    let theta_max = SPAWN_CAP_ARC / WORLD_RADIUS;
+    let theta = (1.0 - u * (1.0 - theta_max.cos())).acos();
+    let phi = core::f32::consts::TAU * v;
+
+    let normal = Vec3 {
+        x: theta.sin() * phi.cos(),
+        y: theta.cos(),
+        z: theta.sin() * phi.sin(),
+    };
+    let r = WORLD_RADIUS + SPAWN_HEIGHT;
+    let position = Vec3 { x: r * normal.x, y: r * normal.y, z: r * normal.z };
+    (position, rotation_from_up(normal))
+}
+
+/// Shortest-arc rotation taking +Y to the unit vector `n`.
+/// `n` is never -Y here, because spawns are within 0.1 rad of +Y.
+fn rotation_from_up(n: Vec3) -> Quat {
+    // cross((0,1,0), n) = (n.z, 0, -n.x); w = 1 + dot((0,1,0), n)
+    let (x, y, z, w) = (n.z, 0.0, -n.x, 1.0 + n.y);
+    let len = (x * x + y * y + z * z + w * w).sqrt();
+    Quat { x: x / len, y: y / len, z: z / len, w: w / len }
+}

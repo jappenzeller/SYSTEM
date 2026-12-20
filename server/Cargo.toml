@@ -1,0 +1,12 @@
+[package]
+name = "system-server"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+spacetimedb = "=2.19.0"
+log = "0.4"

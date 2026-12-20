@@ -11,10 +11,18 @@ SYSTEM, a multiplayer wave-packet mining game, is being rebuilt from scratch in 
 
 ## Stack
 
-- Server: a Rust module on SpacetimeDB 2.x.
-- Bots: C# headless clients on the SpacetimeDB 2.x SDK.
-- Client: Unity 6.7 LTS.
-- New code goes in new top-level folders, named when each slice starts.
+- SpacetimeDB **2.19.0** exactly: CLI, `spacetimedb` crate (`=2.19.0`) and `SpacetimeDB.ClientSDK` (`[2.19.0]`). Unity SDK by git tag `v2.19.0`.
+- `server/`: Rust module. Rust 1.100.1 is pinned in `server/rust-toolchain.toml`.
+- `bots/`: C# headless bots (`net8.0`). `bots/module_bindings/` is generated; don't edit it.
+- `scripts/`: shared scripts. `client/`: Unity 6.7 LTS (not yet created).
+
+## Commands
+
+- Build: `cd server; spacetime build`
+- Publish: `spacetime publish system --server local --module-path server --yes`. **Never** use `--delete-data`: the database keeps its data across publishes.
+- Bindings: `powershell -File scripts/generate-bindings.ps1` (after any server schema or reducer change).
+- Bots: `cd bots; dotnet run -c Release -- --BotName=Bot1 --TokenFile=bot1.token`. Each bot needs its own token file; `*.token` is gitignored.
+- Inspect: `spacetime sql system "SELECT * FROM player" --server local`. The CLI connects as your own identity, so it has a player row too.
 
 ## Build order
 
