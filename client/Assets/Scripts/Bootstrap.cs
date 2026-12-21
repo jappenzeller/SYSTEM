@@ -79,6 +79,9 @@ namespace SystemClient
                             Debug.LogError(LastError);
                         })
                         .AddQuery(q => q.From.Player())
+                        .AddQuery(q => q.From.World())
+                        .AddQuery(q => q.From.Spire())
+                        .AddQuery(q => q.From.Tunnel())
                         .Subscribe();
                 })
                 .OnConnectError(e =>

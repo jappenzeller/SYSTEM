@@ -22,26 +22,37 @@ namespace SystemClient.Editor
         const string MaterialsFolder = "Assets/Materials";
         const string VolumeProfilePath = "Assets/Settings/WorldVolumeProfile.asset";
         const string SampleVolumeProfilePath = "Assets/Settings/SampleSceneProfile.asset";
-        const float WorldRadius = 300f;
+        const string WorldMeshPath = "Assets/Legacy/Meshes/HighResSphere_LOD1.asset";
+        const string WorldShaderName = "SYSTEM/WorldSphereEnergy";
+        const string SpherePrefabPath = "Assets/Legacy/Prefabs/DistributionSpherePrefab.prefab";
 
         [MenuItem("SYSTEM/Build World Scene")]
         public static void BuildWorldScene()
         {
             ProjectSetup.Apply();
 
-            var worldMat = GetOrCreateMaterial("World", new Color(0.32f, 0.36f, 0.42f));
+            var worldMat = GetOrCreateMaterial("World", new Color(0.32f, 0.36f, 0.42f)); // fallback
+            var worldEnergyMat = GetOrCreateShaderMaterial("WorldSphereEnergy", WorldShaderName);
+            var ringMat = GetOrCreateShaderMaterial("TunnelRing", "Universal Render Pipeline/Unlit");
+            var worldMesh = AssetDatabase.LoadAssetAtPath<UnityEngine.Mesh>(WorldMeshPath)
+                ?? throw new System.InvalidOperationException($"Missing {WorldMeshPath}");
+            var spherePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(SpherePrefabPath)
+                ?? throw new System.InvalidOperationException($"Missing {SpherePrefabPath}");
             var localMat = GetOrCreateMaterial("LocalPlayer", new Color(0.95f, 0.65f, 0.15f));
             var remoteMat = GetOrCreateMaterial("RemotePlayer", new Color(0.2f, 0.6f, 0.95f));
             var volumeProfile = GetVolumeProfile();
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
 
-            // World sphere: the primitive has radius 0.5, so scale by the diameter.
-            var sphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            sphere.name = "World (genesis)";
-            sphere.transform.localScale = Vector3.one * (WorldRadius * 2f);
-            Object.DestroyImmediate(sphere.GetComponent<Collider>());
-            sphere.GetComponent<Renderer>().sharedMaterial = worldMat;
+            // World sphere: radius-1 legacy mesh; WorldView scales it to the world radius
+            // and picks the WorldSphereEnergy material (or the plain fallback).
+            var worldGo = new GameObject("World (genesis)");
+            worldGo.AddComponent<MeshFilter>().sharedMesh = worldMesh;
+            worldGo.AddComponent<MeshRenderer>().sharedMaterial = worldEnergyMat;
+            worldGo.transform.localScale = Vector3.one * WorldConstants.WorldRadius;
+            var worldView = worldGo.AddComponent<WorldView>();
+            Set(worldView, "worldMaterial", worldEnergyMat);
+            Set(worldView, "fallbackMaterial", worldMat);
 
             // Light.
             var lightGo = new GameObject("Directional Light");
@@ -81,6 +92,13 @@ namespace SystemClient.Editor
             Set(registry, "cameraFollow", cameraFollow);
             Set(registry, "localMaterial", localMat);
             Set(registry, "remoteMaterial", remoteMat);
+
+            // Spires: distribution spheres and tunnel rings, parented under this object.
+            var spiresGo = new GameObject("Spires");
+            var spires = spiresGo.AddComponent<SpireRegistry>();
+            Set(spires, "bootstrap", bootstrap);
+            Set(spires, "spherePrefab", spherePrefab);
+            Set(spires, "ringMaterial", ringMat);
 
             BuildUi(bootstrap, registry);
 
@@ -232,6 +250,26 @@ namespace SystemClient.Editor
                 AssetDatabase.CreateAsset(mat, path);
             }
             mat.SetColor("_BaseColor", color);
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+
+        static Material GetOrCreateShaderMaterial(string name, string shaderName)
+        {
+            if (!AssetDatabase.IsValidFolder(MaterialsFolder)) AssetDatabase.CreateFolder("Assets", "Materials");
+            string path = $"{MaterialsFolder}/{name}.mat";
+            var shader = Shader.Find(shaderName)
+                ?? throw new System.InvalidOperationException($"Shader '{shaderName}' not found");
+            var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (mat == null)
+            {
+                mat = new Material(shader);
+                AssetDatabase.CreateAsset(mat, path);
+            }
+            else if (mat.shader != shader)
+            {
+                mat.shader = shader;
+            }
             EditorUtility.SetDirty(mat);
             return mat;
         }

@@ -8,10 +8,13 @@ namespace SystemClient
     /// Moves the local player along the sphere surface with WASD, turns with mouse X,
     /// and sends update_position at most SendHz times a second, only while moving or turning.
     /// Rotation uses Unity's convention: LookRotation(forward, surface normal), same as the bots.
+    /// Cursor: a click locks and hides it (a user gesture, so it also works in WebGL); Esc
+    /// releases it. Mouse look only while locked. This component exists only once the local
+    /// player has joined, so the cursor stays free while the join panel shows.
     /// </summary>
     public sealed class LocalPlayerController : MonoBehaviour
     {
-        const float Radius = 301f;        // WORLD_RADIUS 300 + SPAWN_HEIGHT 1
+        const float Radius = WorldConstants.PlayerRadius;
         const float WalkSpeed = 10f;      // units per second along the surface
         const float TurnDegreesPerPixel = 0.2f;
         const float SendHz = 10f;
@@ -21,6 +24,7 @@ namespace SystemClient
         Quaternion rotation;
         bool dirty;
         float lastSendTime = float.NegativeInfinity;
+        float lockRequestedAt = float.NegativeInfinity;
 
         public void Init(DbConnection conn, Vector3 startPosition, Quaternion startRotation)
         {
@@ -49,7 +53,8 @@ namespace SystemClient
                 if (keyboard.dKey.isPressed) strafe += 1f;
                 if (keyboard.aKey.isPressed) strafe -= 1f;
             }
-            if (mouse != null) yaw = mouse.delta.ReadValue().x * TurnDegreesPerPixel;
+            UpdateCursorLock(keyboard, mouse);
+            if (mouse != null && PointerLock.IsLocked) yaw = mouse.delta.ReadValue().x * TurnDegreesPerPixel;
 
             bool moving = advance != 0f || strafe != 0f;
             bool turning = yaw != 0f;
@@ -83,6 +88,37 @@ namespace SystemClient
                     new Vec3(position.x, position.y, position.z),
                     new Quat(rotation.x, rotation.y, rotation.z, rotation.w));
             }
+        }
+
+        void UpdateCursorLock(Keyboard keyboard, Mouse mouse)
+        {
+            // WebGL: the browser drops pointer lock on Esc without Unity seeing it. Bring
+            // Cursor.lockState back in step so the next click requests the lock again. Skip a
+            // short window after a request, while the browser is still granting it.
+            bool browserUnlocked = !PointerLock.IsLocked && Time.unscaledTime - lockRequestedAt > 0.5f;
+            if (Cursor.lockState == CursorLockMode.Locked && browserUnlocked)
+            {
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+            }
+
+            if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
+            {
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+            }
+            else if (mouse != null && mouse.leftButton.wasPressedThisFrame && Cursor.lockState != CursorLockMode.Locked)
+            {
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+                lockRequestedAt = Time.unscaledTime;
+            }
+        }
+
+        void OnDisable()
+        {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
         }
     }
 }
