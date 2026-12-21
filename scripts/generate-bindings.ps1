@@ -10,9 +10,9 @@ try {
     spacetime generate --lang csharp --out-dir ../bots/module_bindings --module-path .
     if ($LASTEXITCODE -ne 0) { throw "spacetime generate (bots) failed with exit code $LASTEXITCODE" }
 
-    # Unity client (enable when client/ exists):
-    # spacetime generate --lang csharp --out-dir ../client/Assets/Scripts/module_bindings --module-path .
-    # if ($LASTEXITCODE -ne 0) { throw "spacetime generate (client) failed with exit code $LASTEXITCODE" }
+    # Unity client (namespace SpacetimeDB.Types, the generator's default)
+    spacetime generate --lang csharp --out-dir ../client/Assets/Scripts/module_bindings --module-path .
+    if ($LASTEXITCODE -ne 0) { throw "spacetime generate (client) failed with exit code $LASTEXITCODE" }
 }
 finally {
     Pop-Location

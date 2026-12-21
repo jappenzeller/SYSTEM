@@ -1,0 +1,117 @@
+using System.Collections.Generic;
+using SpacetimeDB;
+using SpacetimeDB.Types;
+using UnityEngine;
+
+namespace SystemClient
+{
+    /// <summary>
+    /// Keeps one capsule per online player row. The local player's capsule gets
+    /// LocalPlayerController, the others RemotePlayerView. Offline rows are hidden,
+    /// deleted rows removed.
+    /// </summary>
+    public sealed class PlayerRegistry : MonoBehaviour
+    {
+        [SerializeField] Bootstrap bootstrap;
+        [SerializeField] CameraFollow cameraFollow;
+        [SerializeField] Material localMaterial;
+        [SerializeField] Material remoteMaterial;
+
+        readonly Dictionary<Identity, GameObject> views = new();
+
+        public int OnlineCount { get; private set; }
+
+        /// <summary>The local player's row, or null if the local identity has not joined.</summary>
+        public Player LocalRow =>
+            bootstrap.Connection != null && bootstrap.LocalIdentity is Identity me
+                ? bootstrap.Connection.Db.Player.Identity.Find(me)
+                : null;
+
+        void Awake()
+        {
+            bootstrap.ConnectionBuilt += OnConnectionBuilt;
+            bootstrap.SubscriptionReady += SyncAll;
+        }
+
+        void OnDestroy()
+        {
+            bootstrap.ConnectionBuilt -= OnConnectionBuilt;
+            bootstrap.SubscriptionReady -= SyncAll;
+        }
+
+        void OnConnectionBuilt(DbConnection conn)
+        {
+            conn.Db.Player.OnInsert += (_, row) => Sync(row);
+            conn.Db.Player.OnUpdate += (_, _, row) => Sync(row);
+            conn.Db.Player.OnDelete += (_, row) => Remove(row.Identity);
+        }
+
+        void SyncAll()
+        {
+            foreach (var row in bootstrap.Connection.Db.Player.Iter()) Sync(row);
+        }
+
+        void Sync(Player row)
+        {
+            bool isLocal = bootstrap.LocalIdentity is Identity me && row.Identity == me;
+            var position = new Vector3(row.Position.X, row.Position.Y, row.Position.Z);
+            var rotation = new Quaternion(row.Rotation.X, row.Rotation.Y, row.Rotation.Z, row.Rotation.W);
+
+            if (!views.TryGetValue(row.Identity, out var go))
+            {
+                if (!row.Online) { RecountOnline(); return; }
+                go = CreateCapsule(row, isLocal);
+                views[row.Identity] = go;
+
+                if (isLocal)
+                {
+                    var controller = go.AddComponent<LocalPlayerController>();
+                    controller.Init(bootstrap.Connection, position, rotation);
+                    if (cameraFollow != null) cameraFollow.Target = go.transform;
+                }
+                else
+                {
+                    go.AddComponent<RemotePlayerView>().SetTarget(position, rotation, snap: true);
+                }
+            }
+            else
+            {
+                go.SetActive(row.Online);
+                go.name = CapsuleName(row, isLocal);
+                // The local capsule is driven by input; the server echoes its own positions back.
+                if (!isLocal && go.TryGetComponent<RemotePlayerView>(out var view))
+                    view.SetTarget(position, rotation, snap: false);
+            }
+            RecountOnline();
+        }
+
+        void Remove(Identity identity)
+        {
+            if (views.Remove(identity, out var go)) Destroy(go);
+            RecountOnline();
+        }
+
+        void RecountOnline()
+        {
+            int count = 0;
+            if (bootstrap.Connection != null)
+                foreach (var row in bootstrap.Connection.Db.Player.Iter())
+                    if (row.Online) count++;
+            OnlineCount = count;
+        }
+
+        GameObject CreateCapsule(Player row, bool isLocal)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            Destroy(go.GetComponent<Collider>());
+            go.name = CapsuleName(row, isLocal);
+            go.transform.SetParent(transform, worldPositionStays: false);
+            var material = isLocal ? localMaterial : remoteMaterial;
+            if (material != null) go.GetComponent<Renderer>().sharedMaterial = material;
+            return go;
+        }
+
+        static string CapsuleName(Player row, bool isLocal) =>
+            $"{(isLocal ? "Local" : "Remote")} {row.Name ?? row.Identity.ToString()[..8]}";
+    }
+}

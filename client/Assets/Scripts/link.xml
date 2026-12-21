@@ -1,0 +1,6 @@
+<!-- Keep SpacetimeDB SDK and generated binding types from managed code stripping (WebGL/IL2CPP). -->
+<linker>
+    <assembly fullname="com.clockworklabs.spacetimedbsdk" preserve="all" />
+    <assembly fullname="SpacetimeDB.BSATN.Runtime" preserve="all" />
+    <assembly fullname="System.Client" preserve="all" />
+</linker>

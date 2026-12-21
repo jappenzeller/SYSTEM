@@ -50,3 +50,27 @@ bots/obj/
 bots/*.token
 *.token
 bots/appsettings.local.json
+
+# Unity client (slice 1+): IDE and tool files Unity or editors generate
+client/*.csproj
+client/*.sln
+client/*.slnx
+client/*.pidb
+client/*.booproj
+client/*.svd
+client/*.pdb
+client/*.mdb
+client/*.opendb
+client/*.VC.db
+client/.vs/
+client/.vscode/
+client/.idea/
+client/.utmp/
+client/.consulo/
+client/[Mm]emory[Cc]aptures/
+client/[Rr]ecordings/
+client/sysinfo.txt
+client/crashlytics-build.properties
+client/Assets/Plugins/Editor/JetBrains*
+client/Assets/StreamingAssets/aa*
+*.unitypackage
