@@ -74,3 +74,4 @@ client/crashlytics-build.properties
 client/Assets/Plugins/Editor/JetBrains*
 client/Assets/StreamingAssets/aa*
 *.unitypackage
+client/Data/
