@@ -1,4 +1,5 @@
-//! SYSTEM server module, slice 1: identity and position.
+//! SYSTEM server module. Slice 1: identity and position. Slice 2: world, spires
+//! and tunnels (see `world`).
 //!
 //! The SpacetimeDB identity is the account. A `player` row is keyed by identity,
 //! is created only by the `join` reducer, and is never deleted: offline players
@@ -18,9 +19,20 @@ pub mod consts {
     /// Player names: allowed length in characters, after trimming.
     pub const NAME_MIN_CHARS: usize = 3;
     pub const NAME_MAX_CHARS: usize = 20;
+    /// Distribution sphere height above the surface: spheres sit at radius 310.
+    pub const SPIRE_SPHERE_HEIGHT: f32 = 10.0;
+    /// Tunnel ring height above the surface: rings sit at radius 320.
+    /// Not stored; clients compute `Direction::unit() * TUNNEL_RING_RADIUS`.
+    pub const TUNNEL_RING_HEIGHT: f32 = 20.0;
+    pub const SPIRE_SPHERE_RADIUS: f32 = WORLD_RADIUS + SPIRE_SPHERE_HEIGHT;
+    pub const TUNNEL_RING_RADIUS: f32 = WORLD_RADIUS + TUNNEL_RING_HEIGHT;
+    /// Tunnel charge range.
+    pub const TUNNEL_CHARGE_MAX: f32 = 100.0;
 }
 
 use consts::*;
+
+pub mod world;
 
 #[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorldCoords {
@@ -62,10 +74,18 @@ pub struct Player {
     pub last_seen: Timestamp,
 }
 
-/// A connection alone never creates a row: only `join` does. Unknown
+/// Runs once, when the database is first created: seeds genesis.
+#[spacetimedb::reducer(init)]
+pub fn init(ctx: &ReducerContext) {
+    world::seed_genesis(ctx);
+}
+
+/// A connection alone never creates a player row: only `join` does. Unknown
 /// identities (the CLI, non-playing connections) are ignored here.
+/// Seeds genesis if it is missing (idempotent; see `world`).
 #[spacetimedb::reducer(client_connected)]
 pub fn client_connected(ctx: &ReducerContext) {
+    world::seed_genesis(ctx);
     let sender = ctx.sender();
     if let Some(existing) = ctx.db.player().identity().find(sender) {
         ctx.db.player().identity().update(Player { online: true, ..existing });
@@ -88,6 +108,7 @@ pub fn client_disconnected(ctx: &ReducerContext) {
 /// Creates the caller's player row. The only way a row is created.
 #[spacetimedb::reducer]
 pub fn join(ctx: &ReducerContext, name: String) -> Result<(), String> {
+    world::seed_genesis(ctx);
     let sender = ctx.sender();
     if ctx.db.player().identity().find(sender).is_some() {
         return Err("already joined".to_string());

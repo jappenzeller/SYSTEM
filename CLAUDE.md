@@ -14,15 +14,16 @@ SYSTEM, a multiplayer wave-packet mining game, is being rebuilt from scratch in 
 - SpacetimeDB **2.19.0** exactly: CLI, `spacetimedb` crate (`=2.19.0`) and `SpacetimeDB.ClientSDK` (`[2.19.0]`). Unity SDK by git tag `v2.19.0`.
 - `server/`: Rust module. Rust 1.100.1 is pinned in `server/rust-toolchain.toml`.
 - `bots/`: C# headless bots (`net8.0`). `bots/module_bindings/` is generated; don't edit it.
-- `scripts/`: shared scripts. `client/`: Unity 6.7 LTS (not yet created).
+- `scripts/`: shared scripts. `client/`: Unity 6000.7.1f1 project (scene built by `Assets/Editor/SceneBuilder.cs`, builds by `Assets/Editor/BuildScript.cs`).
 
 ## Commands
 
 - Build: `cd server; spacetime build`
 - Publish: `spacetime publish system --server local --module-path server --yes`. **Never** use `--delete-data`: the database keeps its data across publishes.
-- Bindings: `powershell -File scripts/generate-bindings.ps1` (after any server schema or reducer change).
+- Bindings: `powershell -File scripts/generate-bindings.ps1` (after any server schema or reducer change). Writes both `bots/module_bindings/` and `client/Assets/Scripts/module_bindings/`.
 - Bots: `cd bots; dotnet run -c Release -- --BotName=Bot1 --TokenFile=bot1.token`. Each bot needs its own token file; `*.token` is gitignored.
-- Inspect: `spacetime sql system "SELECT * FROM player" --server local`. The CLI connects as your own identity, so it has a player row too.
+- Inspect: `spacetime sql system "SELECT * FROM player" --server local`. Player rows are created only by `join`, so the CLI's connection doesn't add one.
+- Seeding: automatic. `seed_genesis` (in `server/src/world.rs`) is idempotent and runs from `init`, `client_connected` and `join`, so the first connection after a publish creates the genesis world, 26 spires and 26 tunnels if missing. There is no `seed_world` reducer: SpacetimeDB 2.19 gives a reducer no way to recognize the database owner outside `init`.
 
 ## Build order
 
@@ -44,3 +45,11 @@ Build in vertical slices. Each slice goes server first, then bot, then client.
 
 - Don't treat docs in `../SYSTEM-legacy` (`CLAUDE.md`, `.claude/*.md`) as current guidance. They are often out of date. Use the code there as reference only.
 - The research folders (`Documentation/`, `Matlab/`, `Quantum/`, `quantum-minigame-prototype/`, `quantum-phase-analysis/`) are not part of the game build.
+
+## Unity MCP
+
+- Claude Code is connected to the Unity editor through Unity MCP (server `unity-mcp`, user scope). It only works while the editor is open on `client/`. Batch-mode builds need the editor closed.
+- All 54 tools are enabled in the editor. Use them for reading (console, project data, assets) and for scene, GameObject, prefab, material and shader work.
+- Don't use MCP to change packages (`Unity_PackageManager_ExecuteAction`). Edit `client/Packages/manifest.json` instead, so the change shows in git.
+- Write and edit C# scripts as files, not through MCP script tools.
+- Don't use the `Unity_AssetGeneration_*` tools unless a prompt asks for it. They may use Jim's Unity AI credits.

@@ -39,6 +39,9 @@ var conn = DbConnection.Builder()
             .OnApplied(_ => subscriptionReady = true)
             .OnError((_, e) => { Log($"Subscription error: {e.Message}"); running = false; exitCode = 1; })
             .AddQuery(q => q.From.Player())
+            .AddQuery(q => q.From.World())
+            .AddQuery(q => q.From.Spire())
+            .AddQuery(q => q.From.Tunnel())
             .Subscribe();
     })
     .OnConnectError(e => { Log($"Connection failed: {e.Message}"); running = false; exitCode = 1; })
@@ -102,6 +105,7 @@ while (running)
                 Log($"Player row found. Name: {row.Name ?? "(none)"}. Position: ({row.Position.X:F2}, {row.Position.Y:F2}, {row.Position.Z:F2}).");
                 walker = new SphereWalker(new(row.Position.X, row.Position.Y, row.Position.Z), new Random());
                 lastPlayerLog = now;
+                LogWorld(row);
                 if (config.TestDoubleJoin && !doubleJoinSent)
                 {
                     doubleJoinSent = true;
@@ -142,6 +146,28 @@ while (running)
     }
 
     Thread.Sleep(10);
+}
+
+// Once, after the subscription is applied and the bot's row exists:
+// world/spire/tunnel counts and the genesis spire nearest to the bot.
+void LogWorld(Player me)
+{
+    int worlds = conn.Db.World.Count, spires = conn.Db.Spire.Count, tunnels = conn.Db.Tunnel.Count;
+    var genesis = conn.Db.World.Iter().FirstOrDefault(w => w.X == 0 && w.Y == 0 && w.Z == 0);
+    string nearest = "(none)";
+    if (genesis is not null)
+    {
+        var p = me.Position;
+        var best = conn.Db.Spire.WorldId.Filter(genesis.WorldId)
+            .Select(s => (s, d: MathF.Sqrt(
+                (s.SpherePosition.X - p.X) * (s.SpherePosition.X - p.X) +
+                (s.SpherePosition.Y - p.Y) * (s.SpherePosition.Y - p.Y) +
+                (s.SpherePosition.Z - p.Z) * (s.SpherePosition.Z - p.Z))))
+            .OrderBy(t => t.d)
+            .FirstOrDefault();
+        if (best.s is not null) nearest = $"{best.s.Direction} (spire {best.s.SpireId}, {best.d:F1} units)";
+    }
+    Log($"World: {worlds} world(s), {spires} spires, {tunnels} tunnels. Nearest spire: {nearest}.");
 }
 
 if (conn.IsActive)

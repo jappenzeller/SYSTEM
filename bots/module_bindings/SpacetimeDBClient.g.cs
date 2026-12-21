@@ -28,6 +28,9 @@ namespace SpacetimeDB.Types
         public RemoteTables(DbConnection conn)
         {
             AddTable(Player = new(conn));
+            AddTable(Spire = new(conn));
+            AddTable(Tunnel = new(conn));
+            AddTable(World = new(conn));
         }
     }
 
@@ -525,6 +528,9 @@ namespace SpacetimeDB.Types
         internal static string[] AllTablesSqlQueries() => new string[]
         {
             new QueryBuilder().From.Player().ToSql(),
+            new QueryBuilder().From.Spire().ToSql(),
+            new QueryBuilder().From.Tunnel().ToSql(),
+            new QueryBuilder().From.World().ToSql(),
         }
         ;
     }
@@ -532,6 +538,9 @@ namespace SpacetimeDB.Types
     public sealed class From
     {
         public global::SpacetimeDB.Table<Player, PlayerCols, PlayerIxCols> Player() => new("player", new PlayerCols("player"), new PlayerIxCols("player"));
+        public global::SpacetimeDB.Table<Spire, SpireCols, SpireIxCols> Spire() => new("spire", new SpireCols("spire"), new SpireIxCols("spire"));
+        public global::SpacetimeDB.Table<Tunnel, TunnelCols, TunnelIxCols> Tunnel() => new("tunnel", new TunnelCols("tunnel"), new TunnelIxCols("tunnel"));
+        public global::SpacetimeDB.Table<World, WorldCols, WorldIxCols> World() => new("world", new WorldCols("world"), new WorldIxCols("world"));
     }
 
     public sealed class TypedSubscriptionBuilder
