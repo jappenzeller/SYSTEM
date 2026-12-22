@@ -7,6 +7,7 @@ use crate::wave;
 pub type V3 = [f32; 3];
 
 pub fn add(a: V3, b: V3) -> V3 { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+pub fn sub(a: V3, b: V3) -> V3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
 pub fn scale(a: V3, k: f32) -> V3 { [a[0] * k, a[1] * k, a[2] * k] }
 pub fn dot(a: V3, b: V3) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 pub fn cross(a: V3, b: V3) -> V3 {
@@ -48,6 +49,17 @@ pub fn state_position(from: V3, to: V3, s: f32) -> V3 {
         normalize(add(scale(ua, wa), scale(ub, wb)))
     };
     scale(dir, ra + (rb - ra) * s)
+}
+
+/// Live position of a source-like row at `now_us`: `state_position` at the fraction of
+/// the state that has elapsed. Times are microseconds since the Unix epoch; `ends_us` is
+/// None while resting (then the position is `from`). Used by the source and the mining
+/// range check alike.
+pub fn live_position(from: V3, to: V3, started_us: i64, ends_us: Option<i64>, now_us: i64) -> V3 {
+    let Some(ends_us) = ends_us else { return from };
+    let total = (ends_us - started_us) as f64;
+    let frac = if total > 0.0 { ((now_us - started_us) as f64 / total) as f32 } else { 1.0 };
+    state_position(from, to, frac)
 }
 
 /// Rotates `v` around the unit axis `k` by `angle` (Rodrigues).

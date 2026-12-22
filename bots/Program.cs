@@ -44,6 +44,10 @@ var conn = DbConnection.Builder()
             .AddQuery(q => q.From.Tunnel())
             .AddQuery(q => q.From.Circuit())
             .AddQuery(q => q.From.Source())
+            .AddQuery(q => q.From.Crystal())
+            .AddQuery(q => q.From.Inventory())
+            .AddQuery(q => q.From.MiningSession())
+            .AddQuery(q => q.From.PacketFlight())
             .Subscribe();
     })
     .OnConnectError(e => { Log($"Connection failed: {e.Message}"); running = false; exitCode = 1; })
@@ -88,6 +92,7 @@ var clock = Stopwatch.StartNew();
 double lastTick = 0, lastSend = 0, lastPlayerLog = 0;
 double sendInterval = 1.0 / Math.Max(config.PositionHz, 0.1f);
 SphereWalker? walker = null;
+Miner? miner = null;
 
 while (running)
 {
@@ -108,6 +113,7 @@ while (running)
                 walker = new SphereWalker(new(row.Position.X, row.Position.Y, row.Position.Z), new Random());
                 lastPlayerLog = now;
                 LogWorld(row);
+                miner = new Miner(conn, me, config, Log);
                 if (config.TestDoubleJoin && !doubleJoinSent)
                 {
                     doubleJoinSent = true;
@@ -124,7 +130,7 @@ while (running)
         }
         else
         {
-            walker.Step(config.WalkSpeed, dt);
+            miner!.Update(walker, dt);
 
             if (now - lastSend >= sendInterval)
             {

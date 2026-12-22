@@ -13,4 +13,23 @@ public sealed class BotConfig
     public float PositionHz { get; set; } = 10f;
     /// <summary>Test only: once the bot's row exists, call join again and log the expected "already joined" error.</summary>
     public bool TestDoubleJoin { get; set; } = false;
+    /// <summary>
+    /// Starting crystal color (Red, Yellow, Green, Cyan, Blue, Magenta). Empty: by bot name,
+    /// Bot1 Green, Bot2 Red, Bot3 Blue, any other Green.
+    /// </summary>
+    public string CrystalColor { get; set; } = "";
+    /// <summary>Test only: a few seconds into each session, walk away until the server ends it for range.</summary>
+    public bool TestWalkAway { get; set; } = false;
+    /// <summary>
+    /// Test only: if the bot has no crystal, call choose_starting_crystal three times in order:
+    /// with 0.5 (not a base color; must fail), with its color (must commit), and again (must fail).
+    /// </summary>
+    public bool TestCrystalChecks { get; set; } = false;
+
+    public string ResolvedCrystalColor => CrystalColor.Length > 0 ? CrystalColor : BotName switch
+    {
+        "Bot2" => "Red",
+        "Bot3" => "Blue",
+        _ => "Green",
+    };
 }

@@ -51,6 +51,31 @@ public sealed class SphereWalker
         _heading = TangentToward(_normal, _target);
     }
 
+    /// <summary>
+    /// Walks along the great circle toward the direction of <paramref name="point"/> (any radius)
+    /// at <paramref name="speed"/> units of arc per second. Stops on it. Returns the remaining arc.
+    /// </summary>
+    public float StepToward(Vector3 point, float speed, float dt)
+    {
+        Vector3 target = Vector3.Normalize(point);
+        float remaining = MathF.Acos(Math.Clamp(Vector3.Dot(_normal, target), -1f, 1f));
+        float stepAngle = MathF.Min(speed * dt / _radius, remaining);
+        if (remaining < 1e-6f) return 0f;
+        Vector3 toward = TangentToward(_normal, target);
+        _normal = Vector3.Normalize(_normal * MathF.Cos(stepAngle) + toward * MathF.Sin(stepAngle));
+        _heading = TangentToward(_normal, target);
+        return (remaining - stepAngle) * _radius;
+    }
+
+    /// <summary>Walks directly away from the direction of <paramref name="point"/>.</summary>
+    public void StepAway(Vector3 point, float speed, float dt)
+    {
+        Vector3 away = -TangentToward(_normal, Vector3.Normalize(point));
+        float stepAngle = speed * dt / _radius;
+        _normal = Vector3.Normalize(_normal * MathF.Cos(stepAngle) + away * MathF.Sin(stepAngle));
+        _heading = away;
+    }
+
     private void PickTarget()
     {
         // Uniform over the cap of arc radius TargetRange around the current point.

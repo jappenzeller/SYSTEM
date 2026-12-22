@@ -1,6 +1,7 @@
 //! SYSTEM server module. Slice 1: identity and position. Slice 2: world, spires
 //! and tunnels (see `world`). Slice 3a: wave packet sources (see `sources`; pure math
-//! in `wave` and `geom`).
+//! in `wave` and `geom`). Slice 3b: crystals, inventory and mining (see `mining`; pure
+//! rules in `mining_rules`).
 //!
 //! The SpacetimeDB identity is the account. A `player` row is keyed by identity,
 //! is created only by the `join` reducer, and is never deleted: offline players
@@ -34,6 +35,8 @@ pub mod consts {
 use consts::*;
 
 pub mod geom;
+pub mod mining;
+pub mod mining_rules;
 pub mod sources;
 pub mod wave;
 pub mod world;
@@ -100,6 +103,7 @@ pub fn client_connected(ctx: &ReducerContext) {
 #[spacetimedb::reducer(client_disconnected)]
 pub fn client_disconnected(ctx: &ReducerContext) {
     let sender = ctx.sender();
+    mining::on_disconnect(ctx, sender);
     if let Some(existing) = ctx.db.player().identity().find(sender) {
         ctx.db.player().identity().update(Player {
             online: false,

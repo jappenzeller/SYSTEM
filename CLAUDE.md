@@ -19,10 +19,10 @@ SYSTEM, a multiplayer wave-packet mining game, is being rebuilt from scratch in 
 ## Commands
 
 - Build: `cd server; spacetime build`
-- Unit tests (host): `cd server; cargo test --target x86_64-pc-windows-msvc`. The explicit host target is needed because the pinned toolchain also carries wasm32; the pure modules (`wave.rs`, `geom.rs`) have no SpacetimeDB dependency.
+- Unit tests (host): `cd server; cargo test --target x86_64-pc-windows-msvc`. The explicit host target is needed because the pinned toolchain also carries wasm32; the pure modules (`wave.rs`, `geom.rs`, `mining_rules.rs`) have no SpacetimeDB dependency.
 - Publish: `spacetime publish system --server local --module-path server --yes`. **Never** use `--delete-data`: the database keeps its data across publishes.
 - Bindings: `powershell -File scripts/generate-bindings.ps1` (after any server schema or reducer change). Writes both `bots/module_bindings/` and `client/Assets/Scripts/module_bindings/`.
-- Bots: `cd bots; dotnet run -c Release -- --BotName=Bot1 --TokenFile=bot1.token`. Each bot needs its own token file; `*.token` is gitignored.
+- Bots: `cd bots; dotnet run -c Release -- --BotName=Bot1 --TokenFile=bot1.token`. Each bot needs its own token file; `*.token` is gitignored. Build once with `dotnet build -c Release` and start several bots with `--no-build` (parallel builds collide). Starting crystal: `--CrystalColor=<Red|Yellow|Green|Cyan|Blue|Magenta>`; default by name: Bot1 Green, Bot2 Red, Bot3 Blue, others Green. Test flags: `--TestDoubleJoin`, `--TestCrystalChecks`, `--TestWalkAway`.
 - Inspect: `spacetime sql system "SELECT * FROM player" --server local`. Player rows are created only by `join`, so the CLI's connection doesn't add one.
 - Seeding: automatic. `seed_genesis` (in `server/src/world.rs`) is idempotent and runs from `init`, `client_connected` and `join`, so the first connection after a publish creates the genesis world, 26 spires and 26 tunnels if missing. There is no `seed_world` reducer: SpacetimeDB 2.19 gives a reducer no way to recognize the database owner outside `init`.
 
@@ -51,6 +51,8 @@ Build in vertical slices. Each slice goes server first, then bot, then client.
 
 - **No global game loop.** Each timed job has its own scheduled table. One-shot rows (`ScheduleAt::Time`) mark state changes whose end time is computed when the state starts (e.g. `source_transition`); repeating rows (`ScheduleAt::Interval`) run periodic jobs (e.g. `emission_schedule`, `dissipation_schedule`). Scheduled reducers are private and must never return `Err` because of one bad item: log it and skip it.
 - **Wave samples:** frequency is an angle on the color wheel in [0, 2π); the six base colors are exact `k·π/3` (Red 0, Yellow, Green, Cyan, Blue, Magenta). Two frequencies are the same mode only via `wave::same_mode` (tolerance `FREQ_TOLERANCE = 0.01` rad, circular). Compositions are kept normalized by `wave::normalize`. No other tolerance or merge code anywhere; clients mirror these rules.
+- **Mining** (`server/src/mining.rs`, pure rules in `mining_rules.rs`) is server-driven: clients only call `start_mining` / `stop_mining`. Each session has one repeating `extraction_tick` row (2 s) that re-checks range (20, to the source's live position), world, source, crystal match and capacity, then takes 1 packet per held crystal color into a `packet_flight` with a one-shot `flight_arrival` (3 s). Packets are **reserved** in the inventory when they leave the source (`reserved_packets`) and moved into `total_packets` on arrival, so total + reserved never exceeds 300 and an arrival never fails. Constants live in `mining_rules.rs`.
+- **Single paths:** `mining::end_session` is the only way a session ends (deletes its `extraction_tick` rows, then the session; flights in the air still land). `mining::delete_source` is the only way the module deletes a source (ends its sessions first); dissipation uses it.
 - Rows change only by primary-key update; clients compute moving positions from the stored state fields and timestamps.
 
 ## Unity MCP

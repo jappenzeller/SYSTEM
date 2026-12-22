@@ -44,6 +44,14 @@ public static class Frequencies
         return $"f={f:F3}";
     }
 
+    /// <summary>Base color by name (case-insensitive), or null.</summary>
+    public static float? Parse(string name)
+    {
+        foreach (var (bf, n) in Base)
+            if (string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) return bf;
+        return null;
+    }
+
     public static string Describe(IEnumerable<WaveSample> composition) =>
         string.Join(", ", composition.Select(s => $"{Name(s.Frequency)} {s.Count}"));
 }

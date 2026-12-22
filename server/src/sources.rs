@@ -1,5 +1,6 @@
 //! Slice 3a: circuits emit wave packet sources; sources move, rise and rest; they
-//! dissipate and are deleted at 0 packets.
+//! dissipate and are deleted at 0 packets (through `mining::delete_source`, which also
+//! ends the sessions mining them).
 //!
 //! Scheduling model (no global game loop):
 //! - `source_transition`: one-shot rows. When a source enters Moving or Rising its end
@@ -372,7 +373,7 @@ pub fn dissipate_sources(ctx: &ReducerContext, _tick: DissipationSchedule) {
         let (composition, empty) = wave::dissipate_one(&to_samples(&s.composition), pick);
         lost += 1;
         if empty {
-            ctx.db.source().source_id().delete(id);
+            crate::mining::delete_source(ctx, id, "dissipated");
             deleted += 1;
         } else {
             ctx.db.source().source_id().update(Source {
@@ -390,12 +391,13 @@ pub fn dissipate_sources(ctx: &ReducerContext, _tick: DissipationSchedule) {
 
 // ---- Shared with tests and logs --------------------------------------------------------
 
-/// Live position of a source at `now` (see `geom::state_position`).
+/// Live position of a source at `now` (see `geom::live_position`).
 pub fn live_position(s: &Source, now: Timestamp) -> V3 {
-    let (from, to) = (arr(&s.from_position), arr(&s.to_position));
-    let Some(ends) = s.state_ends_at else { return from };
-    let total = ends.duration_since(s.state_started_at).map(|d| d.as_secs_f32()).unwrap_or(0.0);
-    let done = now.duration_since(s.state_started_at).map(|d| d.as_secs_f32()).unwrap_or(0.0);
-    let frac = if total > 0.0 { done / total } else { 1.0 };
-    geom::state_position(from, to, frac)
+    geom::live_position(
+        arr(&s.from_position),
+        arr(&s.to_position),
+        s.state_started_at.to_micros_since_unix_epoch(),
+        s.state_ends_at.map(|t| t.to_micros_since_unix_epoch()),
+        now.to_micros_since_unix_epoch(),
+    )
 }

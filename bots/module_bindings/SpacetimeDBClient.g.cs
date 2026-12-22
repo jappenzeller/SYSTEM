@@ -28,6 +28,10 @@ namespace SpacetimeDB.Types
         public RemoteTables(DbConnection conn)
         {
             AddTable(Circuit = new(conn));
+            AddTable(Crystal = new(conn));
+            AddTable(Inventory = new(conn));
+            AddTable(MiningSession = new(conn));
+            AddTable(PacketFlight = new(conn));
             AddTable(Player = new(conn));
             AddTable(Source = new(conn));
             AddTable(Spire = new(conn));
@@ -530,6 +534,10 @@ namespace SpacetimeDB.Types
         internal static string[] AllTablesSqlQueries() => new string[]
         {
             new QueryBuilder().From.Circuit().ToSql(),
+            new QueryBuilder().From.Crystal().ToSql(),
+            new QueryBuilder().From.Inventory().ToSql(),
+            new QueryBuilder().From.MiningSession().ToSql(),
+            new QueryBuilder().From.PacketFlight().ToSql(),
             new QueryBuilder().From.Player().ToSql(),
             new QueryBuilder().From.Source().ToSql(),
             new QueryBuilder().From.Spire().ToSql(),
@@ -542,6 +550,10 @@ namespace SpacetimeDB.Types
     public sealed class From
     {
         public global::SpacetimeDB.Table<Circuit, CircuitCols, CircuitIxCols> Circuit() => new("circuit", new CircuitCols("circuit"), new CircuitIxCols("circuit"));
+        public global::SpacetimeDB.Table<Crystal, CrystalCols, CrystalIxCols> Crystal() => new("crystal", new CrystalCols("crystal"), new CrystalIxCols("crystal"));
+        public global::SpacetimeDB.Table<Inventory, InventoryCols, InventoryIxCols> Inventory() => new("inventory", new InventoryCols("inventory"), new InventoryIxCols("inventory"));
+        public global::SpacetimeDB.Table<MiningSession, MiningSessionCols, MiningSessionIxCols> MiningSession() => new("mining_session", new MiningSessionCols("mining_session"), new MiningSessionIxCols("mining_session"));
+        public global::SpacetimeDB.Table<PacketFlight, PacketFlightCols, PacketFlightIxCols> PacketFlight() => new("packet_flight", new PacketFlightCols("packet_flight"), new PacketFlightIxCols("packet_flight"));
         public global::SpacetimeDB.Table<Player, PlayerCols, PlayerIxCols> Player() => new("player", new PlayerCols("player"), new PlayerIxCols("player"));
         public global::SpacetimeDB.Table<Source, SourceCols, SourceIxCols> Source() => new("source", new SourceCols("source"), new SourceIxCols("source"));
         public global::SpacetimeDB.Table<Spire, SpireCols, SpireIxCols> Spire() => new("spire", new SpireCols("spire"), new SpireIxCols("spire"));
@@ -628,8 +640,11 @@ namespace SpacetimeDB.Types
             var eventContext = (ReducerEventContext)context;
             return reducer switch
             {
+                Reducer.ChooseStartingCrystal args => Reducers.InvokeChooseStartingCrystal(eventContext, args),
                 Reducer.Join args => Reducers.InvokeJoin(eventContext, args),
                 Reducer.SetName args => Reducers.InvokeSetName(eventContext, args),
+                Reducer.StartMining args => Reducers.InvokeStartMining(eventContext, args),
+                Reducer.StopMining args => Reducers.InvokeStopMining(eventContext, args),
                 Reducer.UpdatePosition args => Reducers.InvokeUpdatePosition(eventContext, args),
                 _ => throw new ArgumentOutOfRangeException("Reducer", $"Unknown reducer {reducer}")
             };
