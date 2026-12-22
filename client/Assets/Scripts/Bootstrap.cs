@@ -82,6 +82,8 @@ namespace SystemClient
                         .AddQuery(q => q.From.World())
                         .AddQuery(q => q.From.Spire())
                         .AddQuery(q => q.From.Tunnel())
+                        .AddQuery(q => q.From.Circuit())
+                        .AddQuery(q => q.From.Source())
                         .Subscribe();
                 })
                 .OnConnectError(e =>

@@ -25,6 +25,9 @@ namespace SystemClient.Editor
         const string WorldMeshPath = "Assets/Legacy/Meshes/HighResSphere_LOD1.asset";
         const string WorldShaderName = "SYSTEM/WorldSphereEnergy";
         const string SpherePrefabPath = "Assets/Legacy/Prefabs/DistributionSpherePrefab.prefab";
+        const string SourcePrefabPath = "Assets/Legacy/Prefabs/WavePacketSource_Prefab.prefab";
+        const string CircuitPrefabPath = "Assets/Legacy/Prefabs/WorldCircuit.prefab";
+        const string DiscShaderName = "SYSTEM/WavePacketDisc";
 
         [MenuItem("SYSTEM/Build World Scene")]
         public static void BuildWorldScene()
@@ -38,6 +41,11 @@ namespace SystemClient.Editor
                 ?? throw new System.InvalidOperationException($"Missing {WorldMeshPath}");
             var spherePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(SpherePrefabPath)
                 ?? throw new System.InvalidOperationException($"Missing {SpherePrefabPath}");
+            var sourcePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(SourcePrefabPath)
+                ?? throw new System.InvalidOperationException($"Missing {SourcePrefabPath}");
+            var circuitPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(CircuitPrefabPath)
+                ?? throw new System.InvalidOperationException($"Missing {CircuitPrefabPath}");
+            var discMat = GetOrCreateShaderMaterial("WavePacketDisc", DiscShaderName);
             var localMat = GetOrCreateMaterial("LocalPlayer", new Color(0.95f, 0.65f, 0.15f));
             var remoteMat = GetOrCreateMaterial("RemotePlayer", new Color(0.2f, 0.6f, 0.95f));
             var volumeProfile = GetVolumeProfile();
@@ -99,6 +107,19 @@ namespace SystemClient.Editor
             Set(spires, "bootstrap", bootstrap);
             Set(spires, "spherePrefab", spherePrefab);
             Set(spires, "ringMaterial", ringMat);
+
+            // Circuits: the legacy WorldCircuit visual at the six cardinal surface points.
+            var circuitsGo = new GameObject("Circuits");
+            var circuits = circuitsGo.AddComponent<CircuitView>();
+            Set(circuits, "bootstrap", bootstrap);
+            Set(circuits, "circuitPrefab", circuitPrefab);
+
+            // Sources: wave packet discs, positions computed from the server state fields.
+            var sourcesGo = new GameObject("Sources");
+            var sources = sourcesGo.AddComponent<SourceRegistry>();
+            Set(sources, "bootstrap", bootstrap);
+            Set(sources, "sourcePrefab", sourcePrefab);
+            Set(sources, "discMaterial", discMat);
 
             BuildUi(bootstrap, registry);
 
