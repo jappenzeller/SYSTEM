@@ -27,7 +27,9 @@ namespace SpacetimeDB.Types
     {
         public RemoteTables(DbConnection conn)
         {
+            AddTable(Circuit = new(conn));
             AddTable(Player = new(conn));
+            AddTable(Source = new(conn));
             AddTable(Spire = new(conn));
             AddTable(Tunnel = new(conn));
             AddTable(World = new(conn));
@@ -527,7 +529,9 @@ namespace SpacetimeDB.Types
 
         internal static string[] AllTablesSqlQueries() => new string[]
         {
+            new QueryBuilder().From.Circuit().ToSql(),
             new QueryBuilder().From.Player().ToSql(),
+            new QueryBuilder().From.Source().ToSql(),
             new QueryBuilder().From.Spire().ToSql(),
             new QueryBuilder().From.Tunnel().ToSql(),
             new QueryBuilder().From.World().ToSql(),
@@ -537,7 +541,9 @@ namespace SpacetimeDB.Types
 
     public sealed class From
     {
+        public global::SpacetimeDB.Table<Circuit, CircuitCols, CircuitIxCols> Circuit() => new("circuit", new CircuitCols("circuit"), new CircuitIxCols("circuit"));
         public global::SpacetimeDB.Table<Player, PlayerCols, PlayerIxCols> Player() => new("player", new PlayerCols("player"), new PlayerIxCols("player"));
+        public global::SpacetimeDB.Table<Source, SourceCols, SourceIxCols> Source() => new("source", new SourceCols("source"), new SourceIxCols("source"));
         public global::SpacetimeDB.Table<Spire, SpireCols, SpireIxCols> Spire() => new("spire", new SpireCols("spire"), new SpireIxCols("spire"));
         public global::SpacetimeDB.Table<Tunnel, TunnelCols, TunnelIxCols> Tunnel() => new("tunnel", new TunnelCols("tunnel"), new TunnelIxCols("tunnel"));
         public global::SpacetimeDB.Table<World, WorldCols, WorldIxCols> World() => new("world", new WorldCols("world"), new WorldIxCols("world"));

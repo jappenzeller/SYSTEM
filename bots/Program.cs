@@ -42,6 +42,8 @@ var conn = DbConnection.Builder()
             .AddQuery(q => q.From.World())
             .AddQuery(q => q.From.Spire())
             .AddQuery(q => q.From.Tunnel())
+            .AddQuery(q => q.From.Circuit())
+            .AddQuery(q => q.From.Source())
             .Subscribe();
     })
     .OnConnectError(e => { Log($"Connection failed: {e.Message}"); running = false; exitCode = 1; })
@@ -141,6 +143,7 @@ while (running)
                     .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
                     .ToList();
                 Log($"Online ({online.Count}): {string.Join(", ", online)}");
+                LogSources(walker.Position);
             }
         }
     }
@@ -150,6 +153,25 @@ while (running)
 
 // Once, after the subscription is applied and the bot's row exists:
 // world/spire/tunnel counts and the genesis spire nearest to the bot.
+// Every 10 s: circuits, sources by state, total packets, nearest resting source.
+void LogSources(System.Numerics.Vector3 me)
+{
+    var sources = conn.Db.Source.Iter().ToList();
+    var byState = string.Join(", ", Enum.GetValues<SourceState>()
+        .Select(st => $"{st} {sources.Count(s => s.State == st)}"));
+    long packets = sources.Sum(s => (long)s.TotalPackets);
+    var nearest = sources
+        .Where(s => s.State == SourceState.Resting)
+        .Select(s => (s, d: System.Numerics.Vector3.Distance(me,
+            new System.Numerics.Vector3(s.ToPosition.X, s.ToPosition.Y, s.ToPosition.Z))))
+        .OrderBy(t => t.d)
+        .FirstOrDefault();
+    string near = nearest.s is null
+        ? "(none)"
+        : $"#{nearest.s.SourceId} at {nearest.d:F1} units: {Frequencies.Describe(nearest.s.Composition)}";
+    Log($"Circuits {conn.Db.Circuit.Count}; sources {sources.Count} ({byState}); packets {packets}; nearest resting {near}.");
+}
+
 void LogWorld(Player me)
 {
     int worlds = conn.Db.World.Count, spires = conn.Db.Spire.Count, tunnels = conn.Db.Tunnel.Count;

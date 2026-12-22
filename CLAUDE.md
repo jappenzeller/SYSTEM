@@ -19,6 +19,7 @@ SYSTEM, a multiplayer wave-packet mining game, is being rebuilt from scratch in 
 ## Commands
 
 - Build: `cd server; spacetime build`
+- Unit tests (host): `cd server; cargo test --target x86_64-pc-windows-msvc`. The explicit host target is needed because the pinned toolchain also carries wasm32; the pure modules (`wave.rs`, `geom.rs`) have no SpacetimeDB dependency.
 - Publish: `spacetime publish system --server local --module-path server --yes`. **Never** use `--delete-data`: the database keeps its data across publishes.
 - Bindings: `powershell -File scripts/generate-bindings.ps1` (after any server schema or reducer change). Writes both `bots/module_bindings/` and `client/Assets/Scripts/module_bindings/`.
 - Bots: `cd bots; dotnet run -c Release -- --BotName=Bot1 --TokenFile=bot1.token`. Each bot needs its own token file; `*.token` is gitignored.
@@ -45,6 +46,12 @@ Build in vertical slices. Each slice goes server first, then bot, then client.
 
 - Don't treat docs in `../SYSTEM-legacy` (`CLAUDE.md`, `.claude/*.md`) as current guidance. They are often out of date. Use the code there as reference only.
 - The research folders (`Documentation/`, `Matlab/`, `Quantum/`, `quantum-minigame-prototype/`, `quantum-phase-analysis/`) are not part of the game build.
+
+## Server rules
+
+- **No global game loop.** Each timed job has its own scheduled table. One-shot rows (`ScheduleAt::Time`) mark state changes whose end time is computed when the state starts (e.g. `source_transition`); repeating rows (`ScheduleAt::Interval`) run periodic jobs (e.g. `emission_schedule`, `dissipation_schedule`). Scheduled reducers are private and must never return `Err` because of one bad item: log it and skip it.
+- **Wave samples:** frequency is an angle on the color wheel in [0, 2π); the six base colors are exact `k·π/3` (Red 0, Yellow, Green, Cyan, Blue, Magenta). Two frequencies are the same mode only via `wave::same_mode` (tolerance `FREQ_TOLERANCE = 0.01` rad, circular). Compositions are kept normalized by `wave::normalize`. No other tolerance or merge code anywhere; clients mirror these rules.
+- Rows change only by primary-key update; clients compute moving positions from the stored state fields and timestamps.
 
 ## Unity MCP
 

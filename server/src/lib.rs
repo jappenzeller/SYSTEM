@@ -1,5 +1,6 @@
 //! SYSTEM server module. Slice 1: identity and position. Slice 2: world, spires
-//! and tunnels (see `world`).
+//! and tunnels (see `world`). Slice 3a: wave packet sources (see `sources`; pure math
+//! in `wave` and `geom`).
 //!
 //! The SpacetimeDB identity is the account. A `player` row is keyed by identity,
 //! is created only by the `join` reducer, and is never deleted: offline players
@@ -32,6 +33,9 @@ pub mod consts {
 
 use consts::*;
 
+pub mod geom;
+pub mod sources;
+pub mod wave;
 pub mod world;
 
 #[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]

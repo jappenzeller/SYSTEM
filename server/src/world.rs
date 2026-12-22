@@ -263,6 +263,8 @@ pub fn seed_genesis(ctx: &ReducerContext) {
         }
     }
 
+    crate::sources::seed_circuits_and_schedules(ctx, world_id);
+
     if new_worlds + new_spires + new_tunnels > 0 {
         log::info!(
             "seed_genesis: created {new_worlds} world, {new_spires} spires, {new_tunnels} tunnels (world_id {world_id})"
