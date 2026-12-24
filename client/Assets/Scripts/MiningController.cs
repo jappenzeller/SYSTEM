@@ -4,7 +4,6 @@ using SpacetimeDB;
 using SpacetimeDB.Types;
 using UnityEngine;
 using UnityEngine.InputSystem;
-using UnityEngine.UI;
 
 namespace SystemClient
 {
@@ -19,18 +18,14 @@ namespace SystemClient
     {
         /// <summary>Same as the server's MINING_RANGE.</summary>
         public const float MiningRange = 20f;
-        const float MessageSeconds = 3f;
 
         [SerializeField] Bootstrap bootstrap;
         [SerializeField] PlayerRegistry registry;
-        [SerializeField] Text messageText;
-
-        float messageUntil;
+        [SerializeField] HudMessage message;
 
         void Awake()
         {
             bootstrap.ConnectionBuilt += OnConnectionBuilt;
-            messageText.text = "";
         }
 
         void OnDestroy()
@@ -53,8 +48,6 @@ namespace SystemClient
 
         void Update()
         {
-            if (messageText.text.Length > 0 && Time.unscaledTime > messageUntil) messageText.text = "";
-
             var keyboard = Keyboard.current;
             if (keyboard == null || !keyboard.eKey.wasPressedThisFrame) return;
             if (bootstrap.Connection == null || bootstrap.LocalIdentity is not Identity me) return;
@@ -101,10 +94,6 @@ namespace SystemClient
             return false;
         }
 
-        void Show(string message)
-        {
-            messageText.text = message;
-            messageUntil = Time.unscaledTime + MessageSeconds;
-        }
+        void Show(string text) => message.Show(text);
     }
 }

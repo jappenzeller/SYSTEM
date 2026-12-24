@@ -88,6 +88,8 @@ namespace SystemClient
                         .AddQuery(q => q.From.Inventory())
                         .AddQuery(q => q.From.MiningSession())
                         .AddQuery(q => q.From.PacketFlight())
+                        .AddQuery(q => q.From.StorageDevice())
+                        .AddQuery(q => q.From.Transfer())
                         .Subscribe();
                 })
                 .OnConnectError(e =>

@@ -47,6 +47,7 @@ namespace SystemClient.Editor
                 ?? throw new System.InvalidOperationException($"Missing {CircuitPrefabPath}");
             var discMat = GetOrCreateShaderMaterial("WavePacketDisc", DiscShaderName);
             var beamMat = GetOrCreateShaderMaterial("MiningBeam", "Universal Render Pipeline/Unlit");
+            var storageMat = GetOrCreateMaterial("StorageDevice", new Color(0.5f, 0.5f, 0.5f));
             var localMat = GetOrCreateMaterial("LocalPlayer", new Color(0.95f, 0.65f, 0.15f));
             var remoteMat = GetOrCreateMaterial("RemotePlayer", new Color(0.2f, 0.6f, 0.95f));
             var volumeProfile = GetVolumeProfile();
@@ -134,6 +135,18 @@ namespace SystemClient.Editor
             Set(flights, "bootstrap", bootstrap);
             Set(flights, "registry", registry);
             Set(flights, "discMaterial", discMat);
+
+            // Storage: a device visual per storage_device row, a disc per transfer.
+            var storageGo = new GameObject("Storage");
+            var storage = storageGo.AddComponent<StorageRegistry>();
+            Set(storage, "bootstrap", bootstrap);
+            Set(storage, "deviceMaterial", storageMat);
+            Set(storage, "labelFont", Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"));
+
+            var transfersGo = new GameObject("Transfers");
+            var transfers = transfersGo.AddComponent<TransferRegistry>();
+            Set(transfers, "bootstrap", bootstrap);
+            Set(transfers, "discMaterial", discMat);
 
             BuildUi(bootstrap, registry);
 
@@ -308,7 +321,8 @@ namespace SystemClient.Editor
             mrt.anchoredPosition = new Vector2(0f, 120f);
             message.alignment = TextAnchor.MiddleCenter;
             message.color = new Color(1f, 0.9f, 0.5f);
-            var hint = MakeText(res, font, canvasGo.transform, "Mining Hint", "E: mine the nearest matching source / stop", 20,
+            var hint = MakeText(res, font, canvasGo.transform, "Mining Hint",
+                "E: mine the nearest matching source / stop     P: place storage     T: send inventory to storage", 20,
                 Vector2.zero, new Vector2(1200f, 36f));
             var hrt = hint.GetComponent<RectTransform>();
             hrt.anchorMin = hrt.anchorMax = hrt.pivot = new Vector2(0.5f, 0f);
@@ -316,10 +330,17 @@ namespace SystemClient.Editor
             hint.alignment = TextAnchor.MiddleCenter;
             hint.color = new Color(1f, 1f, 1f, 0.7f);
 
+            var hudMessage = canvasGo.AddComponent<HudMessage>();
+            Set(hudMessage, "messageText", message);
+
             var mining = canvasGo.AddComponent<MiningController>();
             Set(mining, "bootstrap", bootstrap);
             Set(mining, "registry", registry);
-            Set(mining, "messageText", message);
+            Set(mining, "message", hudMessage);
+
+            var storageInput = canvasGo.AddComponent<StorageController>();
+            Set(storageInput, "bootstrap", bootstrap);
+            Set(storageInput, "message", hudMessage);
 
             var hudGo = DefaultControls.CreatePanel(res);
             hudGo.name = "Inventory HUD";
@@ -346,6 +367,9 @@ namespace SystemClient.Editor
             rvlg.childForceExpandWidth = true;
             rvlg.childForceExpandHeight = false;
             var total = HudText(res, font, hudGo.transform, "Total", "0 / 300", 24);
+            var storageLine = HudText(res, font, hudGo.transform, "Storage", "Storage: none (P to place)", 20);
+            storageLine.GetComponent<LayoutElement>().preferredHeight = 2 * 20 + 12f;
+            var tunnelLine = HudText(res, font, hudGo.transform, "Tunnel", "", 20);
 
             var hud = canvasGo.AddComponent<InventoryHud>();
             Set(hud, "bootstrap", bootstrap);
@@ -354,6 +378,9 @@ namespace SystemClient.Editor
             Set(hud, "totalText", total);
             Set(hud, "rowsParent", rowsGo.GetComponent<RectTransform>());
             Set(hud, "font", font);
+            Set(hud, "registry", registry);
+            Set(hud, "storageText", storageLine);
+            Set(hud, "tunnelText", tunnelLine);
         }
 
         static Text HudText(DefaultControls.Resources res, Font font, Transform parent, string name, string text, int size)

@@ -10,6 +10,8 @@ namespace SystemClient
     /// The local player's crystal and inventory: one row per color (swatch, name, count),
     /// then total / 300 and reserved packets as "incoming". Rebuilt when the local inventory
     /// or crystal rows change. Hidden until the local player has an inventory row.
+    /// Slice 4: the local storage device's contents (per color, total, +reserved), and the
+    /// nearest tunnel's color, status and charge (refreshed a few times a second).
     /// </summary>
     public sealed class InventoryHud : MonoBehaviour
     {
@@ -22,9 +24,15 @@ namespace SystemClient
         [Tooltip("Parent of the per-color rows (vertical layout).")]
         [SerializeField] RectTransform rowsParent;
         [SerializeField] Font font;
+        [SerializeField] PlayerRegistry registry;
+        [SerializeField] Text storageText;
+        [SerializeField] Text tunnelText;
+        [SerializeField] float tunnelRefreshSeconds = 0.25f;
 
         readonly List<GameObject> rows = new();
         bool dirty = true;
+        bool storageDirty = true;
+        float nextTunnelRefresh;
 
         void Awake()
         {
@@ -39,7 +47,7 @@ namespace SystemClient
             bootstrap.SubscriptionReady -= MarkDirty;
         }
 
-        void MarkDirty() => dirty = true;
+        void MarkDirty() => dirty = storageDirty = true;
 
         void OnConnectionBuilt(DbConnection conn)
         {
@@ -48,6 +56,15 @@ namespace SystemClient
             conn.Db.Inventory.OnDelete += (_, row) => MarkIfLocal(row.Owner);
             conn.Db.Crystal.OnInsert += (_, row) => MarkIfLocal(row.Owner);
             conn.Db.Crystal.OnDelete += (_, row) => MarkIfLocal(row.Owner);
+            conn.Db.StorageDevice.OnInsert += (_, row) => MarkStorageIfLocal(row.Owner);
+            conn.Db.StorageDevice.OnUpdate += (_, _, row) => MarkStorageIfLocal(row.Owner);
+            conn.Db.StorageDevice.OnDelete += (_, row) => MarkStorageIfLocal(row.Owner);
+            conn.Db.Tunnel.OnUpdate += (_, _, _) => nextTunnelRefresh = 0f;
+        }
+
+        void MarkStorageIfLocal(Identity owner)
+        {
+            if (bootstrap.LocalIdentity == owner) storageDirty = true;
         }
 
         void MarkIfLocal(Identity owner)
@@ -57,7 +74,14 @@ namespace SystemClient
 
         void Update()
         {
-            if (!dirty || bootstrap.Connection == null || bootstrap.LocalIdentity is not Identity me) return;
+            if (bootstrap.Connection == null || bootstrap.LocalIdentity is not Identity me) return;
+            if (storageDirty) { storageDirty = false; UpdateStorage(me); }
+            if (Time.unscaledTime >= nextTunnelRefresh)
+            {
+                nextTunnelRefresh = Time.unscaledTime + tunnelRefreshSeconds;
+                UpdateTunnel(me);
+            }
+            if (!dirty) return;
             dirty = false;
 
             var inv = bootstrap.Connection.Db.Inventory.Owner.Find(me);
@@ -75,6 +99,51 @@ namespace SystemClient
             totalText.text = inv.ReservedPackets > 0
                 ? $"{inv.TotalPackets} / {Cap}   +{inv.ReservedPackets} incoming"
                 : $"{inv.TotalPackets} / {Cap}";
+        }
+
+        void UpdateStorage(Identity me)
+        {
+            var d = bootstrap.Connection.Db.StorageDevice.Owner.Find(me);
+            if (d == null) { storageText.text = "Storage: none (P to place)"; return; }
+            uint landed = 0, reserved = 0;
+            var parts = new List<string>();
+            foreach (var s in d.Composition) { landed += s.Count; parts.Add($"{FrequencyInfo.Name(s.Frequency)} {s.Count}"); }
+            foreach (var s in d.Reserved) reserved += s.Count;
+            string colors = parts.Count > 0 ? string.Join(", ", parts) : "empty";
+            storageText.text = reserved > 0
+                ? $"Storage: {colors}\n{landed} stored   +{reserved} in transit"
+                : $"Storage: {colors}\n{landed} stored";
+        }
+
+        void UpdateTunnel(Identity me)
+        {
+            var capsule = registry.CapsuleOf(me);
+            if (capsule == null) { tunnelText.text = ""; return; }
+            Spire best = null;
+            float bestD = float.MaxValue;
+            foreach (var sp in bootstrap.Connection.Db.Spire.Iter())
+            {
+                var p = new Vector3(sp.SpherePosition.X, sp.SpherePosition.Y, sp.SpherePosition.Z);
+                float d = Vector3.Distance(p, capsule.position);
+                if (d < bestD) { bestD = d; best = sp; }
+            }
+            if (best == null) { tunnelText.text = ""; return; }
+            var t = bootstrap.Connection.Db.Tunnel.SpireId.Find(best.SpireId);
+            string color = ColorName(DirectionInfo.Color(best.Direction));
+            tunnelText.text = t == null
+                ? $"Tunnel {best.Direction} ({color}): ?"
+                : $"Tunnel {best.Direction} ({color}): {t.Charge:0.#} / 100, {t.Status}";
+        }
+
+        static string ColorName(Color c)
+        {
+            if (c == Color.red) return "Red";
+            if (c == Color.green) return "Green";
+            if (c == Color.blue) return "Blue";
+            if (c == Color.yellow) return "Yellow";
+            if (c == Color.cyan) return "Cyan";
+            if (c == Color.magenta) return "Magenta";
+            return "White";
         }
 
         GameObject MakeRow(WaveSample s)
