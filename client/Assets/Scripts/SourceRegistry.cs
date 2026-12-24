@@ -11,7 +11,8 @@ namespace SystemClient
     /// `state_position`): s = elapsed / duration clamped to [0, 1]; direction = slerp of the
     /// endpoint directions; radius = lerp of the endpoint radii. Up is the outward normal.
     /// The disc mesh shows the composition (one colored ring per sample); its size follows
-    /// TotalPackets; a short scale blip plays when LastDissipation changes.
+    /// TotalPackets; a short scale blip plays when LastDissipation changes. Visuals pass 1: the
+    /// disc is drawn with the shared glow material at GlowSettings.discIntensity.
     /// </summary>
     public sealed class SourceRegistry : MonoBehaviour
     {
@@ -19,8 +20,9 @@ namespace SystemClient
         [SerializeField] CurrentWorld currentWorld;
         [Tooltip("Legacy WavePacketSource_Prefab (empty root after stripping its old script).")]
         [SerializeField] GameObject sourcePrefab;
-        [Tooltip("Material on the legacy SYSTEM/WavePacketDisc shader (vertex colors).")]
+        [Tooltip("The shared disc material (SYSTEM/GlowAdditive).")]
         [SerializeField] Material discMaterial;
+        [SerializeField] GlowSettings settings;
 
         [Header("Size (old WavePacketSettings_Source: discRadius 1)")]
         [SerializeField] float baseScale = 1f;
@@ -42,11 +44,14 @@ namespace SystemClient
         }
 
         readonly Dictionary<ulong, SourceVisual> visuals = new();
+        MaterialPropertyBlock block;
 
         public int Count => visuals.Count;
 
         void Awake()
         {
+            block = new MaterialPropertyBlock();
+            block.SetFloat(Shader.PropertyToID("_Intensity"), settings.discIntensity * settings.IntensityScale);
             bootstrap.ConnectionBuilt += OnConnectionBuilt;
             bootstrap.SubscriptionReady += SyncAll;
             currentWorld.WorldChanged += Rebuild;
@@ -89,7 +94,10 @@ namespace SystemClient
                 root.name = $"Source {row.SourceId}";
                 var mesh = new Mesh { name = $"WavePacketDisc {row.SourceId}" };
                 root.AddComponent<MeshFilter>().sharedMesh = mesh;
-                root.AddComponent<MeshRenderer>().sharedMaterial = discMaterial;
+                var mr = root.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = discMaterial;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.SetPropertyBlock(block);
                 WavePacketDiscMesh.Fill(mesh, row.Composition);
                 visuals[row.SourceId] = new SourceVisual { Root = root, Mesh = mesh, Row = row };
                 Place(visuals[row.SourceId]);

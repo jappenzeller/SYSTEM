@@ -1,0 +1,44 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3c088c49a7359e848945b310d621b0ac, type: 3}
+  m_Name: GlowSettings
+  m_EditorClassIdentifier: System.Client::SystemClient.GlowSettings
+  discIntensity: 3
+  discBaseScale: 0.75
+  referencePackets: 5
+  minScaleFactor: 0.5
+  maxScaleFactor: 3
+  fadeInTime: 0.3
+  fadeOutTime: 0.3
+  transferTrailTime: 1.5
+  flightTrailTime: 0.5
+  trailWidthFactor: 0.6
+  trailIntensity: 2
+  trailMinVertexDistance: 0.15
+  pulseTime: 0.35
+  pulseScale: 0.4
+  pulseBrightness: 1
+  haloIntensity: 2.5
+  haloMinBrightness: 0.25
+  flashTime: 0.5
+  flashIntensity: 4
+  nodeGlowEase: 0.3
+  nodeCoreColor: {r: 0.22, g: 0.24, b: 0.3, a: 1}
+  nodeIntensity: 1.6
+  nodeReferencePackets: 10
+  nodeMaxBrightness: 2.5
+  nodePassWindow: 0.25
+  bloomThreshold: 1.5
+  bloomIntensity: 1
+  bloomScatter: 0.65
+  bloomOnWebGL: 1
+  noBloomBoost: 1.3

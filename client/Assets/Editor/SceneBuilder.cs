@@ -27,7 +27,8 @@ namespace SystemClient.Editor
         const string SpherePrefabPath = "Assets/Legacy/Prefabs/DistributionSpherePrefab.prefab";
         const string SourcePrefabPath = "Assets/Legacy/Prefabs/WavePacketSource_Prefab.prefab";
         const string CircuitPrefabPath = "Assets/Legacy/Prefabs/WorldCircuit.prefab";
-        const string DiscShaderName = "SYSTEM/WavePacketDisc";
+        const string GlowShaderName = "SYSTEM/GlowAdditive";
+        const string GlowSettingsPath = "Assets/Settings/GlowSettings.asset";
 
         [MenuItem("SYSTEM/Build World Scene")]
         public static void BuildWorldScene()
@@ -36,7 +37,11 @@ namespace SystemClient.Editor
 
             var worldMat = GetOrCreateMaterial("World", new Color(0.32f, 0.36f, 0.42f)); // fallback
             var worldEnergyMat = GetOrCreateShaderMaterial("WorldSphereEnergy", WorldShaderName);
-            var ringMat = GetOrCreateShaderMaterial("TunnelRing", "Universal Render Pipeline/Unlit");
+            var glow = GetGlowSettings();
+            // Visuals pass 1: discs, trails, halos and nodes share the glow shader; per-renderer
+            // values come from GlowSettings through MaterialPropertyBlocks.
+            var ringMat = GlowMaterial("TunnelRing", glow.haloIntensity, cull: 2f, soft: 0.3f);
+            var nodeMat = GlowMaterial("NodeGlow", glow.nodeIntensity, cull: 2f, soft: 1f);
             var worldMesh = AssetDatabase.LoadAssetAtPath<UnityEngine.Mesh>(WorldMeshPath)
                 ?? throw new System.InvalidOperationException($"Missing {WorldMeshPath}");
             var spherePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(SpherePrefabPath)
@@ -45,7 +50,8 @@ namespace SystemClient.Editor
                 ?? throw new System.InvalidOperationException($"Missing {SourcePrefabPath}");
             var circuitPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(CircuitPrefabPath)
                 ?? throw new System.InvalidOperationException($"Missing {CircuitPrefabPath}");
-            var discMat = GetOrCreateShaderMaterial("WavePacketDisc", DiscShaderName);
+            var discMat = GlowMaterial("WavePacketDisc", glow.discIntensity, cull: 2f, soft: 0f);
+            var trailMat = GlowMaterial("DiscTrail", glow.trailIntensity, cull: 0f, soft: 0f);
             var beamMat = GetOrCreateShaderMaterial("MiningBeam", "Universal Render Pipeline/Unlit");
             var storageMat = GetOrCreateMaterial("StorageDevice", new Color(0.5f, 0.5f, 0.5f));
             var localMat = GetOrCreateMaterial("LocalPlayer", new Color(0.95f, 0.65f, 0.15f));
@@ -53,6 +59,8 @@ namespace SystemClient.Editor
             var volumeProfile = GetVolumeProfile();
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            // Load again after NewScene: a just-created asset can be unloaded by it.
+            glow = GetGlowSettings();
 
             // World sphere: radius-1 legacy mesh; WorldView scales it to the world radius
             // and picks the WorldSphereEnergy material (or the plain fallback).
@@ -77,6 +85,7 @@ namespace SystemClient.Editor
             var volume = volumeGo.AddComponent<Volume>();
             volume.isGlobal = true;
             volume.sharedProfile = volumeProfile;
+            Set(volumeGo.AddComponent<GlowPostFx>(), "settings", glow);
 
             // Camera: starts looking at the spawn area near the north pole.
             var cameraGo = new GameObject("Main Camera") { tag = "MainCamera" };
@@ -84,7 +93,7 @@ namespace SystemClient.Editor
             camera.nearClipPlane = 0.3f;
             camera.farClipPlane = 3000f;
             cameraGo.AddComponent<AudioListener>();
-            cameraGo.AddComponent<UniversalAdditionalCameraData>();
+            cameraGo.AddComponent<UniversalAdditionalCameraData>().renderPostProcessing = true; // bloom
             cameraGo.transform.position = new Vector3(0f, 400f, -160f);
             cameraGo.transform.LookAt(new Vector3(0f, 301f, 0f), Vector3.up);
             var cameraFollow = cameraGo.AddComponent<CameraFollow>();
@@ -111,8 +120,10 @@ namespace SystemClient.Editor
             var spires = spiresGo.AddComponent<SpireRegistry>();
             Set(spires, "bootstrap", bootstrap);
             Set(spires, "currentWorld", currentWorld);
+            Set(spires, "settings", glow);
             Set(spires, "spherePrefab", spherePrefab);
             Set(spires, "ringMaterial", ringMat);
+            Set(spires, "nodeMaterial", nodeMat);
 
             // Circuits: the legacy WorldCircuit visual at the six cardinal surface points.
             var circuitsGo = new GameObject("Circuits");
@@ -128,6 +139,7 @@ namespace SystemClient.Editor
             Set(sources, "currentWorld", currentWorld);
             Set(sources, "sourcePrefab", sourcePrefab);
             Set(sources, "discMaterial", discMat);
+            Set(sources, "settings", glow);
 
             // Mining: beams for every session, discs for every packet flight.
             var beamsGo = new GameObject("Mining Beams");
@@ -143,6 +155,8 @@ namespace SystemClient.Editor
             Set(flights, "currentWorld", currentWorld);
             Set(flights, "registry", registry);
             Set(flights, "discMaterial", discMat);
+            Set(flights, "trailMaterial", trailMat);
+            Set(flights, "settings", glow);
 
             // Storage: a device visual per storage_device row, a disc per transfer.
             var storageGo = new GameObject("Storage");
@@ -157,6 +171,9 @@ namespace SystemClient.Editor
             Set(transfers, "bootstrap", bootstrap);
             Set(transfers, "currentWorld", currentWorld);
             Set(transfers, "discMaterial", discMat);
+            Set(transfers, "trailMaterial", trailMat);
+            Set(transfers, "settings", glow);
+            Set(transfers, "spires", spires);
 
             BuildUi(bootstrap, registry, currentWorld);
 
@@ -500,6 +517,28 @@ namespace SystemClient.Editor
             }
             EditorUtility.SetDirty(mat);
             return mat;
+        }
+
+        /// <summary>A material on the glow shader; its defaults match GlowSettings (renderers override per frame).</summary>
+        static Material GlowMaterial(string name, float intensity, float cull, float soft)
+        {
+            var mat = GetOrCreateShaderMaterial(name, GlowShaderName);
+            mat.SetColor("_Color", Color.white);
+            mat.SetFloat("_Intensity", intensity);
+            mat.SetFloat("_Fade", 1f);
+            mat.SetFloat("_Cull", cull);
+            mat.SetFloat("_Soft", soft);
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+
+        static GlowSettings GetGlowSettings()
+        {
+            var settings = AssetDatabase.LoadAssetAtPath<GlowSettings>(GlowSettingsPath);
+            if (settings != null) return settings;
+            settings = ScriptableObject.CreateInstance<GlowSettings>();
+            AssetDatabase.CreateAsset(settings, GlowSettingsPath);
+            return settings;
         }
 
         static VolumeProfile GetVolumeProfile()

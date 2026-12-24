@@ -8,7 +8,7 @@ Material:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_Name: WavePacketDisc
-  m_Shader: {fileID: 4800000, guid: 2485c1217c029fd46b0be8c2bc72c984, type: 3}
+  m_Shader: {fileID: 4800000, guid: 492e847f31dac124bb228815456ab505, type: 3}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords: []
@@ -26,7 +26,12 @@ Material:
     m_Ints: []
     m_Floats:
     - _Alpha: 1
+    - _Cull: 2
     - _EmissionStrength: 0.5
-    m_Colors: []
+    - _Fade: 1
+    - _Intensity: 3
+    - _Soft: 0
+    m_Colors:
+    - _Color: {r: 1, g: 1, b: 1, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

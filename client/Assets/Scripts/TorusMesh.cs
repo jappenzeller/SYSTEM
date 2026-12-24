@@ -42,6 +42,9 @@ namespace SystemClient
             mesh.vertices = vertices;
             mesh.normals = normals;
             mesh.uv = uvs;
+            var colors = new Color[vertices.Length];
+            for (int c = 0; c < colors.Length; c++) colors[c] = Color.white; // the glow shader multiplies by vertex color
+            mesh.colors = colors;
             mesh.triangles = triangles;
             mesh.RecalculateBounds();
             return mesh;

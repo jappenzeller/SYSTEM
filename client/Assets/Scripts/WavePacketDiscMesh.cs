@@ -10,7 +10,8 @@ namespace SystemClient
     /// sample raises a Gaussian ring at a radius set by its hue (Red 0.75 … Magenta 0.125),
     /// height count × 0.00625; each vertex takes the hue color of its nearest ring, brightness
     /// max(0.5, contribution / 5). Vertex colors outside the disc have alpha 0 (the
-    /// WavePacketDisc shader discards them). Pure: fills the given mesh.
+    /// glow shader adds nothing there). Vertex colors are full hue × brightness; the glow
+    /// material sets the intensity. Pure: fills the given mesh.
     /// </summary>
     public static class WavePacketDiscMesh
     {
@@ -26,6 +27,13 @@ namespace SystemClient
             OuterRingRadius - RingStep * (FrequencyInfo.Wrap(frequency) / (Mathf.PI / 3f));
 
         public static void Fill(Mesh mesh, IReadOnlyList<WaveSample> composition)
+        {
+            var colors = new DiscColors();
+            foreach (var s in composition) colors.Add(s.Frequency, s.Count);
+            Fill(mesh, colors);
+        }
+
+        public static void Fill(Mesh mesh, DiscColors composition)
         {
             int grid = Resolution + 1;
             var vertices = new Vector3[grid * grid * 2];
@@ -73,22 +81,23 @@ namespace SystemClient
             mesh.RecalculateBounds();
         }
 
-        static void Sample(float r, IReadOnlyList<WaveSample> composition, out float height, out Color color)
+        static void Sample(float r, DiscColors composition, out float height, out Color color)
         {
             height = 0f;
             color = new Color(0f, 0f, 0f, 0f);
             float closest = float.MaxValue, contribution = 0f;
-            foreach (var s in composition)
+            for (int k = 0; k < composition.Colors; k++)
             {
-                if (s.Count == 0) continue;
-                float d = r - RingRadius(s.Frequency);
+                uint count = composition.Counts[k];
+                if (count == 0) continue;
+                float d = r - RingRadius(composition.Freqs[k]);
                 float g = Mathf.Exp(-(d * d) / (2f * RingWidth * RingWidth));
-                height += s.Count * HeightScale * g;
+                height += count * HeightScale * g;
                 if (Mathf.Abs(d) < closest)
                 {
                     closest = Mathf.Abs(d);
-                    color = FrequencyInfo.HueColor(s.Frequency);
-                    contribution = s.Count * g;
+                    color = FrequencyInfo.HueColor(composition.Freqs[k]);
+                    contribution = count * g;
                 }
             }
             float brightness = Mathf.Max(0.5f, Mathf.Clamp01(contribution / 5f));
