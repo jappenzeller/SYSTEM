@@ -8,7 +8,7 @@ namespace SystemBots;
 /// Slice 3b bot behavior. Chooses the starting crystal if the bot has none, walks to the
 /// nearest resting source with a sample of its color, calls start_mining within
 /// <see cref="StartRange"/>, stays put while the session exists, and picks the next source
-/// when it ends. Idles when the inventory is full. The server does all the mining; the bot
+/// when it ends. When the inventory is full, <see cref="Storer"/> stores it (slice 4). The server does all the mining; the bot
 /// only reads the rows.
 /// </summary>
 public sealed class Miner
@@ -34,6 +34,7 @@ public sealed class Miner
     double _sessionSeenAt;
     bool _idleLogged;
     readonly Dictionary<ulong, double> _skip = new();
+    readonly Storer _storer;
 
     public Miner(DbConnection conn, Identity me, BotConfig config, Action<string> log)
     {
@@ -44,6 +45,7 @@ public sealed class Miner
         _colorName = config.ResolvedCrystalColor;
         _crystal = Frequencies.Parse(_colorName)
             ?? throw new ArgumentException($"CrystalColor '{_colorName}' is not a base color");
+        _storer = new Storer(conn, me, config, log);
 
         conn.Reducers.OnChooseStartingCrystal += (ctx, f) =>
         {
@@ -139,6 +141,8 @@ public sealed class Miner
         var inv = _conn.Db.Inventory.Owner.Find(_me);
         if (inv is not null && inv.TotalPackets + inv.ReservedPackets >= InventoryCap)
         {
+            // Slice 4: store the whole inventory, then mine again.
+            if (_storer.Update(walker, dt, inv)) return;
             if (!_idleLogged) _log($"Inventory full ({InventoryText()}); idling.");
             _idleLogged = true;
             return;

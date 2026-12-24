@@ -1,7 +1,8 @@
 //! SYSTEM server module. Slice 1: identity and position. Slice 2: world, spires
 //! and tunnels (see `world`). Slice 3a: wave packet sources (see `sources`; pure math
 //! in `wave` and `geom`). Slice 3b: crystals, inventory and mining (see `mining`; pure
-//! rules in `mining_rules`).
+//! rules in `mining_rules`). Slice 4: storage devices, transfers, routing and tunnel
+//! charging (see `transfers`; pure rules in `transfer_rules`).
 //!
 //! The SpacetimeDB identity is the account. A `player` row is keyed by identity,
 //! is created only by the `join` reducer, and is never deleted: offline players
@@ -38,6 +39,8 @@ pub mod geom;
 pub mod mining;
 pub mod mining_rules;
 pub mod sources;
+pub mod transfer_rules;
+pub mod transfers;
 pub mod wave;
 pub mod world;
 

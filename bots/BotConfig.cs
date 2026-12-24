@@ -25,6 +25,10 @@ public sealed class BotConfig
     /// with 0.5 (not a base color; must fail), with its color (must commit), and again (must fail).
     /// </summary>
     public bool TestCrystalChecks { get; set; } = false;
+    /// <summary>Test only: before each send, walk to the nearest other cardinal spire's area, so the route crosses several spheres.</summary>
+    public bool TestFarStorage { get; set; } = false;
+    /// <summary>Test only: right after the bot's storage device appears, call place_storage again (must fail).</summary>
+    public bool TestPlaceTwice { get; set; } = false;
 
     public string ResolvedCrystalColor => CrystalColor.Length > 0 ? CrystalColor : BotName switch
     {

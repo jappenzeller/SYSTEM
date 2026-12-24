@@ -35,6 +35,8 @@ namespace SpacetimeDB.Types
             AddTable(Player = new(conn));
             AddTable(Source = new(conn));
             AddTable(Spire = new(conn));
+            AddTable(StorageDevice = new(conn));
+            AddTable(Transfer = new(conn));
             AddTable(Tunnel = new(conn));
             AddTable(World = new(conn));
         }
@@ -541,6 +543,8 @@ namespace SpacetimeDB.Types
             new QueryBuilder().From.Player().ToSql(),
             new QueryBuilder().From.Source().ToSql(),
             new QueryBuilder().From.Spire().ToSql(),
+            new QueryBuilder().From.StorageDevice().ToSql(),
+            new QueryBuilder().From.Transfer().ToSql(),
             new QueryBuilder().From.Tunnel().ToSql(),
             new QueryBuilder().From.World().ToSql(),
         }
@@ -557,6 +561,8 @@ namespace SpacetimeDB.Types
         public global::SpacetimeDB.Table<Player, PlayerCols, PlayerIxCols> Player() => new("player", new PlayerCols("player"), new PlayerIxCols("player"));
         public global::SpacetimeDB.Table<Source, SourceCols, SourceIxCols> Source() => new("source", new SourceCols("source"), new SourceIxCols("source"));
         public global::SpacetimeDB.Table<Spire, SpireCols, SpireIxCols> Spire() => new("spire", new SpireCols("spire"), new SpireIxCols("spire"));
+        public global::SpacetimeDB.Table<StorageDevice, StorageDeviceCols, StorageDeviceIxCols> StorageDevice() => new("storage_device", new StorageDeviceCols("storage_device"), new StorageDeviceIxCols("storage_device"));
+        public global::SpacetimeDB.Table<Transfer, TransferCols, TransferIxCols> Transfer() => new("transfer", new TransferCols("transfer"), new TransferIxCols("transfer"));
         public global::SpacetimeDB.Table<Tunnel, TunnelCols, TunnelIxCols> Tunnel() => new("tunnel", new TunnelCols("tunnel"), new TunnelIxCols("tunnel"));
         public global::SpacetimeDB.Table<World, WorldCols, WorldIxCols> World() => new("world", new WorldCols("world"), new WorldIxCols("world"));
     }
@@ -642,6 +648,8 @@ namespace SpacetimeDB.Types
             {
                 Reducer.ChooseStartingCrystal args => Reducers.InvokeChooseStartingCrystal(eventContext, args),
                 Reducer.Join args => Reducers.InvokeJoin(eventContext, args),
+                Reducer.PlaceStorage args => Reducers.InvokePlaceStorage(eventContext, args),
+                Reducer.SendToStorage args => Reducers.InvokeSendToStorage(eventContext, args),
                 Reducer.SetName args => Reducers.InvokeSetName(eventContext, args),
                 Reducer.StartMining args => Reducers.InvokeStartMining(eventContext, args),
                 Reducer.StopMining args => Reducers.InvokeStopMining(eventContext, args),

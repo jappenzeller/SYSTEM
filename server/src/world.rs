@@ -137,6 +137,21 @@ impl Direction {
         }
     }
 
+    /// The tunnel's frequency: its color as a hue angle. `None` for white (vertex)
+    /// tunnels, which don't charge yet.
+    pub fn tunnel_frequency(self) -> Option<f32> {
+        use crate::wave::*;
+        match self.color() {
+            SpireColor::Red => Some(FREQ_RED),
+            SpireColor::Yellow => Some(FREQ_YELLOW),
+            SpireColor::Green => Some(FREQ_GREEN),
+            SpireColor::Cyan => Some(FREQ_CYAN),
+            SpireColor::Blue => Some(FREQ_BLUE),
+            SpireColor::Magenta => Some(FREQ_MAGENTA),
+            SpireColor::White => None,
+        }
+    }
+
     /// Unit vector: the axis, or the normalized sum of two or three axes.
     pub fn unit(self) -> Vec3 {
         let (x, y, z) = self.signs();
