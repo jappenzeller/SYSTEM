@@ -333,7 +333,7 @@ namespace SystemClient.Editor
             message.alignment = TextAnchor.MiddleCenter;
             message.color = new Color(1f, 0.9f, 0.5f);
             var hint = MakeText(res, font, canvasGo.transform, "Mining Hint",
-                "E: mine / stop     P: place storage     T: send inventory to storage     F: travel through tunnel     C: charge tunnel", 20,
+                "E: mine / stop     P: place storage     T: stream inventory to storage     C: charge tunnel     X: cancel stream     F: travel", 20,
                 Vector2.zero, new Vector2(1400f, 36f));
             var hrt = hint.GetComponent<RectTransform>();
             hrt.anchorMin = hrt.anchorMax = hrt.pivot = new Vector2(0.5f, 0f);
@@ -390,6 +390,8 @@ namespace SystemClient.Editor
             var tunnelLine = HudText(res, font, hudGo.transform, "Tunnel", "", 20);
             // Two lines: the tunnel, then the linked world for Active tunnels.
             tunnelLine.GetComponent<LayoutElement>().preferredHeight = 2 * 20 + 12f;
+            var outboundLine = HudText(res, font, hudGo.transform, "Outbound", "", 20);
+            outboundLine.color = new Color(1f, 0.85f, 0.4f);
 
             var hud = canvasGo.AddComponent<InventoryHud>();
             Set(hud, "bootstrap", bootstrap);
@@ -402,6 +404,7 @@ namespace SystemClient.Editor
             Set(hud, "storageText", storageLine);
             Set(hud, "tunnelText", tunnelLine);
             Set(hud, "currentWorld", currentWorld);
+            Set(hud, "outboundText", outboundLine);
         }
 
         static Text HudText(DefaultControls.Resources res, Font font, Transform parent, string name, string text, int size)

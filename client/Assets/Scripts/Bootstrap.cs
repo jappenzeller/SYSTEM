@@ -92,6 +92,7 @@ namespace SystemClient
                         .AddQuery(q => q.From.PacketFlight())
                         .AddQuery(q => q.From.StorageDevice())
                         .AddQuery(q => q.From.NetworkTransfer())
+                        .AddQuery(q => q.From.OutboundStream())
                         .Subscribe();
                 })
                 .OnConnectError(e =>

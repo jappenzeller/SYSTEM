@@ -5,8 +5,9 @@ using UnityEngine;
 namespace SystemClient
 {
     /// <summary>
-    /// Draws the current world's spires: a distribution sphere at spire.sphere_position and a
-    /// tunnel ring at Unit(direction) * 320, both with up along the outward normal. Ring color
+    /// Draws the current world's spires: a distribution sphere (the node) at
+    /// spire.sphere_position (radius 310) and the tunnel ring as a halo around it at the same
+    /// height (slice 5b: node radius 3, halo radius 6), both with up along the outward normal. Ring color
     /// comes from the direction; brightness follows tunnel.charge / 100, never below a visible
     /// minimum. Active (linked) tunnels are fully bright and pulse slowly. Only spires of the
     /// local player's current world are drawn; everything is rebuilt when that world changes.
@@ -19,12 +20,11 @@ namespace SystemClient
         [SerializeField] Material ringMaterial;
 
         [Header("Sizes (old client: EnergySpireManager in WorldScene)")]
-        [Tooltip("Old distributionSphereRadius = 1.5.")]
-        [SerializeField] float sphereRadius = 1.5f;
-        [Tooltip("Old tunnelRingRadius = 3.")]
-        [SerializeField] float ringRadius = 3f;
-        [Tooltip("Old tunnelRingHeight = 0.3, so tube radius 0.15.")]
-        [SerializeField] float ringTubeRadius = 0.15f;
+        [Tooltip("Node (distribution sphere) radius; slice 5b design: 3.")]
+        [SerializeField] float sphereRadius = 3f;
+        [Tooltip("Halo radius around the node; slice 5b design: 6.")]
+        [SerializeField] float ringRadius = 6f;
+        [SerializeField] float ringTubeRadius = 0.3f;
         [Range(0f, 1f)]
         [SerializeField] float minRingBrightness = 0.3f;
         [Header("Active (linked) tunnels")]
@@ -107,7 +107,8 @@ namespace SystemClient
 
             var ring = new GameObject($"Ring {label}");
             ring.transform.SetParent(transform, false);
-            ring.transform.SetPositionAndRotation(up * WorldConstants.TunnelRingRadius, rotation);
+            ring.transform.SetPositionAndRotation(
+                new Vector3(spire.SpherePosition.X, spire.SpherePosition.Y, spire.SpherePosition.Z), rotation);
             ring.AddComponent<MeshFilter>().sharedMesh = ringMesh;
             var ringMat = new Material(ringMaterial) { name = $"Ring {label}" };
             ring.AddComponent<MeshRenderer>().sharedMaterial = ringMat;

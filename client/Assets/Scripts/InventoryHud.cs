@@ -29,6 +29,8 @@ namespace SystemClient
         [SerializeField] CurrentWorld currentWorld;
         [SerializeField] Text storageText;
         [SerializeField] Text tunnelText;
+        [Tooltip("Slice 5b: the local outbound stream.")]
+        [SerializeField] Text outboundText;
         [SerializeField] float tunnelRefreshSeconds = 0.25f;
 
         readonly List<GameObject> rows = new();
@@ -82,6 +84,7 @@ namespace SystemClient
             {
                 nextTunnelRefresh = Time.unscaledTime + tunnelRefreshSeconds;
                 UpdateTunnel(me);
+                UpdateOutbound(me);
             }
             if (!dirty) return;
             dirty = false;
@@ -138,6 +141,20 @@ namespace SystemClient
             tunnelText.text = t == null
                 ? $"Tunnel {best.Direction} ({color}): ?"
                 : $"Tunnel {best.Direction} ({color}): {t.Charge:0.#} / 100, {t.Status}{linked}";
+        }
+
+        void UpdateOutbound(Identity me)
+        {
+            var st = bootstrap.Connection.Db.OutboundStream.Owner.Find(me);
+            if (st == null) { outboundText.text = ""; return; }
+            uint n = 0;
+            foreach (var s in st.Remaining) n += s.Count;
+            string target = st.Kind == TransferKind.Storage
+                ? $"to storage {st.DeviceId}"
+                : st.SpireId is uint id && bootstrap.Connection.Db.Spire.SpireId.Find(id) is Spire sp
+                    ? $"charging {sp.Direction}"
+                    : "charging";
+            outboundText.text = $"Outbound {n} of {st.TotalPackets} ({target}), X cancels";
         }
 
         static string ColorName(Color c)

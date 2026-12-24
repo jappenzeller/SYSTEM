@@ -7,8 +7,9 @@ namespace SystemClient
 {
     /// <summary>
     /// Local storage input. P places the local player's storage device where they stand (if
-    /// they have none); T sends the whole landed inventory to it. The server checks everything
-    /// (device, world, inventory, capacity) and plans the trip; failures show the server's text.
+    /// they have none); T starts a stream of the whole landed inventory to it (slice 5b: 5
+    /// packets leave per 2 s pulse); X cancels the local stream (storage or charge; the rest
+    /// returns to the inventory). The server checks everything; failures show the server's text.
     /// </summary>
     public sealed class StorageController : MonoBehaviour
     {
@@ -49,8 +50,14 @@ namespace SystemClient
                 {
                     uint n = 0;
                     foreach (var s in composition) n += s.Count;
-                    message.Show($"Sent {n} packets to storage.");
+                    message.Show($"Streaming {n} packets to storage.");
                 }
+            };
+            conn.Reducers.OnCancelStream += ctx =>
+            {
+                if (ctx.Event.CallerIdentity != bootstrap.LocalIdentity) return;
+                if (ctx.Event.Status is Status.Failed(var reason)) message.Show(reason);
+                else message.Show("Stream cancelled; the rest is back in your inventory.");
             };
         }
 
@@ -60,10 +67,18 @@ namespace SystemClient
             if (keyboard == null) return;
             bool place = keyboard.pKey.wasPressedThisFrame;
             bool send = keyboard.tKey.wasPressedThisFrame;
-            if (!place && !send) return;
+            bool cancel = keyboard.xKey.wasPressedThisFrame;
+            if (!place && !send && !cancel) return;
             if (bootstrap.Connection == null || bootstrap.LocalIdentity is not Identity me) return;
             var conn = bootstrap.Connection;
             if (conn.Db.Player.Identity.Find(me) == null) return;
+
+            if (cancel)
+            {
+                if (conn.Db.OutboundStream.Owner.Find(me) == null) message.Show("Nothing is streaming.");
+                else conn.Reducers.CancelStream();
+                return;
+            }
 
             if (place)
             {

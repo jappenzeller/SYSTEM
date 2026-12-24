@@ -54,7 +54,7 @@ namespace SystemClient
                     message.Show($"Can't charge: {reason}");
                     Debug.LogWarning($"charge_tunnel({spireId}) failed: {reason}");
                 }
-                else message.Show("Packets sent up to the tunnel.");
+                else message.Show("Charging stream started (X cancels).");
             };
         }
 
