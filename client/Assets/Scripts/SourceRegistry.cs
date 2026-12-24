@@ -6,7 +6,7 @@ using UnityEngine;
 namespace SystemClient
 {
     /// <summary>
-    /// Draws the genesis world's wave packet sources. Position is computed every frame from
+    /// Draws the current world's wave packet sources (rebuilt when the local player's world changes). Position is computed every frame from
     /// the row's state fields and server timestamps (same formula as server/src/geom.rs
     /// `state_position`): s = elapsed / duration clamped to [0, 1]; direction = slerp of the
     /// endpoint directions; radius = lerp of the endpoint radii. Up is the outward normal.
@@ -16,6 +16,7 @@ namespace SystemClient
     public sealed class SourceRegistry : MonoBehaviour
     {
         [SerializeField] Bootstrap bootstrap;
+        [SerializeField] CurrentWorld currentWorld;
         [Tooltip("Legacy WavePacketSource_Prefab (empty root after stripping its old script).")]
         [SerializeField] GameObject sourcePrefab;
         [Tooltip("Material on the legacy SYSTEM/WavePacketDisc shader (vertex colors).")]
@@ -41,7 +42,6 @@ namespace SystemClient
         }
 
         readonly Dictionary<ulong, SourceVisual> visuals = new();
-        uint? genesisId;
 
         public int Count => visuals.Count;
 
@@ -49,44 +49,39 @@ namespace SystemClient
         {
             bootstrap.ConnectionBuilt += OnConnectionBuilt;
             bootstrap.SubscriptionReady += SyncAll;
+            currentWorld.WorldChanged += Rebuild;
         }
 
         void OnDestroy()
         {
             bootstrap.ConnectionBuilt -= OnConnectionBuilt;
             bootstrap.SubscriptionReady -= SyncAll;
+            currentWorld.WorldChanged -= Rebuild;
             foreach (var v in visuals.Values) Destroy(v.Mesh);
+        }
+
+        void Rebuild()
+        {
+            foreach (var id in new List<ulong>(visuals.Keys)) Remove(id);
+            SyncAll();
         }
 
         void OnConnectionBuilt(DbConnection conn)
         {
-            conn.Db.World.OnInsert += (_, _) => SyncAll();
             conn.Db.Source.OnInsert += (_, row) => Upsert(row);
             conn.Db.Source.OnUpdate += (_, _, row) => Upsert(row);
             conn.Db.Source.OnDelete += (_, row) => Remove(row.SourceId);
         }
 
-        bool ResolveGenesis()
-        {
-            if (genesisId.HasValue) return true;
-            if (bootstrap.Connection == null) return false;
-            foreach (var w in bootstrap.Connection.Db.World.ByCoords.Filter((0, 0, 0)))
-            {
-                genesisId = w.WorldId;
-                return true;
-            }
-            return false;
-        }
-
         void SyncAll()
         {
-            if (!ResolveGenesis()) return;
-            foreach (var s in bootstrap.Connection.Db.Source.WorldId.Filter(genesisId.Value)) Upsert(s);
+            if (bootstrap.Connection == null || currentWorld.WorldId is not uint world) return;
+            foreach (var s in bootstrap.Connection.Db.Source.WorldId.Filter(world)) Upsert(s);
         }
 
         void Upsert(Source row)
         {
-            if (!ResolveGenesis() || row.WorldId != genesisId.Value) return;
+            if (!currentWorld.IsCurrent(row.WorldId)) { Remove(row.SourceId); return; }
 
             if (!visuals.TryGetValue(row.SourceId, out var v))
             {

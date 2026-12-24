@@ -5,63 +5,58 @@ using UnityEngine;
 namespace SystemClient
 {
     /// <summary>
-    /// The legacy WorldCircuit visual (a sphere) at each genesis circuit's surface point,
+    /// The legacy WorldCircuit visual (a sphere) at each circuit's surface point on the current world,
     /// Unit(direction) × 300, flattened along the outward normal into a low dome, tinted with
     /// the circuit's primary color (Green N/S, Red E/W, Blue Forward/Back).
     /// </summary>
     public sealed class CircuitView : MonoBehaviour
     {
         [SerializeField] Bootstrap bootstrap;
+        [SerializeField] CurrentWorld currentWorld;
         [Tooltip("Legacy WorldCircuit prefab (built-in sphere, URP Lit).")]
         [SerializeField] GameObject circuitPrefab;
         [Tooltip("Old EnergySpireManager: circuitBaseRadius 2, circuitBaseHeight 0.5.")]
         [SerializeField] Vector3 circuitScale = new(4f, 1f, 4f);
 
         readonly Dictionary<uint, (GameObject go, Material mat)> views = new();
-        uint? genesisId;
 
         void Awake()
         {
             bootstrap.ConnectionBuilt += OnConnectionBuilt;
             bootstrap.SubscriptionReady += SyncAll;
+            currentWorld.WorldChanged += Rebuild;
         }
 
         void OnDestroy()
         {
             bootstrap.ConnectionBuilt -= OnConnectionBuilt;
             bootstrap.SubscriptionReady -= SyncAll;
+            currentWorld.WorldChanged -= Rebuild;
             foreach (var v in views.Values) Destroy(v.mat);
+        }
+
+        void Rebuild()
+        {
+            foreach (var id in new List<uint>(views.Keys)) Remove(id);
+            SyncAll();
         }
 
         void OnConnectionBuilt(DbConnection conn)
         {
-            conn.Db.World.OnInsert += (_, _) => SyncAll();
             conn.Db.Spire.OnInsert += (_, _) => SyncAll();
             conn.Db.Circuit.OnInsert += (_, row) => Sync(row);
             conn.Db.Circuit.OnDelete += (_, row) => Remove(row.SpireId);
         }
 
-        bool ResolveGenesis()
-        {
-            if (genesisId.HasValue) return true;
-            if (bootstrap.Connection == null) return false;
-            foreach (var w in bootstrap.Connection.Db.World.ByCoords.Filter((0, 0, 0)))
-            {
-                genesisId = w.WorldId;
-                return true;
-            }
-            return false;
-        }
-
         void SyncAll()
         {
-            if (!ResolveGenesis()) return;
-            foreach (var c in bootstrap.Connection.Db.Circuit.WorldId.Filter(genesisId.Value)) Sync(c);
+            if (bootstrap.Connection == null || currentWorld.WorldId is not uint world) return;
+            foreach (var c in bootstrap.Connection.Db.Circuit.WorldId.Filter(world)) Sync(c);
         }
 
         void Sync(Circuit circuit)
         {
-            if (!ResolveGenesis() || circuit.WorldId != genesisId.Value || views.ContainsKey(circuit.SpireId)) return;
+            if (!currentWorld.IsCurrent(circuit.WorldId) || views.ContainsKey(circuit.SpireId)) return;
             var spire = bootstrap.Connection.Db.Spire.SpireId.Find(circuit.SpireId);
             if (spire == null) return; // spire row not here yet; SyncAll retries on spire insert
 

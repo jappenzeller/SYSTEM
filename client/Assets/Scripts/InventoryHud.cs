@@ -12,6 +12,7 @@ namespace SystemClient
     /// or crystal rows change. Hidden until the local player has an inventory row.
     /// Slice 4: the local storage device's contents (per color, total, +reserved), and the
     /// nearest tunnel's color, status and charge (refreshed a few times a second).
+    /// Slice 5: the nearest tunnel is on the current world; Active tunnels show their linked world.
     /// </summary>
     public sealed class InventoryHud : MonoBehaviour
     {
@@ -25,6 +26,7 @@ namespace SystemClient
         [SerializeField] RectTransform rowsParent;
         [SerializeField] Font font;
         [SerializeField] PlayerRegistry registry;
+        [SerializeField] CurrentWorld currentWorld;
         [SerializeField] Text storageText;
         [SerializeField] Text tunnelText;
         [SerializeField] float tunnelRefreshSeconds = 0.25f;
@@ -118,10 +120,10 @@ namespace SystemClient
         void UpdateTunnel(Identity me)
         {
             var capsule = registry.CapsuleOf(me);
-            if (capsule == null) { tunnelText.text = ""; return; }
+            if (capsule == null || currentWorld.WorldId is not uint world) { tunnelText.text = ""; return; }
             Spire best = null;
             float bestD = float.MaxValue;
-            foreach (var sp in bootstrap.Connection.Db.Spire.Iter())
+            foreach (var sp in bootstrap.Connection.Db.Spire.WorldId.Filter(world))
             {
                 var p = new Vector3(sp.SpherePosition.X, sp.SpherePosition.Y, sp.SpherePosition.Z);
                 float d = Vector3.Distance(p, capsule.position);
@@ -130,9 +132,12 @@ namespace SystemClient
             if (best == null) { tunnelText.text = ""; return; }
             var t = bootstrap.Connection.Db.Tunnel.SpireId.Find(best.SpireId);
             string color = ColorName(DirectionInfo.Color(best.Direction));
+            string linked = t != null && t.Status == TunnelStatus.Active && t.ConnectedWorldId is uint to
+                ? $"\nLinked to {currentWorld.Describe(to)}"
+                : "";
             tunnelText.text = t == null
                 ? $"Tunnel {best.Direction} ({color}): ?"
-                : $"Tunnel {best.Direction} ({color}): {t.Charge:0.#} / 100, {t.Status}";
+                : $"Tunnel {best.Direction} ({color}): {t.Charge:0.#} / 100, {t.Status}{linked}";
         }
 
         static string ColorName(Color c)

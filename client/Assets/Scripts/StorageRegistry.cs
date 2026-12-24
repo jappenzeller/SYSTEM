@@ -5,7 +5,7 @@ using UnityEngine;
 namespace SystemClient
 {
     /// <summary>
-    /// One visual per storage_device row on the genesis world (any owner): a short code-built
+    /// One visual per storage_device row on the current world (any owner): a short code-built
     /// cylinder (about 2 units tall) standing on the surface at the device's Position, tinted
     /// by the color it holds most of (grey when empty), with a billboard label of the landed
     /// total and "+reserved". Updated on row changes, removed on delete.
@@ -13,6 +13,7 @@ namespace SystemClient
     public sealed class StorageRegistry : MonoBehaviour
     {
         [SerializeField] Bootstrap bootstrap;
+        [SerializeField] CurrentWorld currentWorld;
         [Tooltip("Base material (URP Lit); each device gets an instance tinted by its main color.")]
         [SerializeField] Material deviceMaterial;
         [SerializeField] Font labelFont;
@@ -27,19 +28,35 @@ namespace SystemClient
         }
 
         readonly Dictionary<ulong, DeviceVisual> devices = new();
-        uint? genesisId;
 
         public int Count => devices.Count;
 
         void Awake()
         {
             bootstrap.ConnectionBuilt += OnConnectionBuilt;
+            bootstrap.SubscriptionReady += SyncAll;
+            currentWorld.WorldChanged += Rebuild;
         }
 
         void OnDestroy()
         {
             bootstrap.ConnectionBuilt -= OnConnectionBuilt;
+            bootstrap.SubscriptionReady -= SyncAll;
+            currentWorld.WorldChanged -= Rebuild;
             foreach (var d in devices.Values) Destroy(d.Material);
+        }
+
+        void Rebuild()
+        {
+            foreach (var id in new List<ulong>(devices.Keys)) Remove(id);
+            SyncAll();
+        }
+
+        void SyncAll()
+        {
+            if (bootstrap.Connection == null || currentWorld.WorldId is not uint world) return;
+            foreach (var d in bootstrap.Connection.Db.StorageDevice.Iter())
+                if (d.WorldId == world) Upsert(d);
         }
 
         void OnConnectionBuilt(DbConnection conn)
@@ -49,21 +66,9 @@ namespace SystemClient
             conn.Db.StorageDevice.OnDelete += (_, row) => Remove(row.DeviceId);
         }
 
-        bool ResolveGenesis()
-        {
-            if (genesisId.HasValue) return true;
-            if (bootstrap.Connection == null) return false;
-            foreach (var w in bootstrap.Connection.Db.World.ByCoords.Filter((0, 0, 0)))
-            {
-                genesisId = w.WorldId;
-                return true;
-            }
-            return false;
-        }
-
         void Upsert(StorageDevice row)
         {
-            if (!ResolveGenesis() || row.WorldId != genesisId.Value) return;
+            if (!currentWorld.IsCurrent(row.WorldId)) { Remove(row.DeviceId); return; }
             if (!devices.TryGetValue(row.DeviceId, out var v)) v = devices[row.DeviceId] = Create(row);
 
             var landed = Total(row.Composition);

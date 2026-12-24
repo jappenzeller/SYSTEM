@@ -21,6 +21,7 @@ namespace SystemClient
 
         [SerializeField] Bootstrap bootstrap;
         [SerializeField] PlayerRegistry registry;
+        [SerializeField] CurrentWorld currentWorld;
         [SerializeField] HudMessage message;
 
         void Awake()
@@ -71,7 +72,7 @@ namespace SystemClient
             float bestDistance = float.MaxValue;
             foreach (var s in conn.Db.Source.Iter())
             {
-                if (!Matches(s, crystals)) continue;
+                if (!currentWorld.IsCurrent(s.WorldId) || !Matches(s, crystals)) continue;
                 float d = Vector3.Distance(capsule.position, SourceRegistry.LivePosition(s, now));
                 if (d <= MiningRange && d < bestDistance) { best = s; bestDistance = d; }
             }

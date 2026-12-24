@@ -11,11 +11,13 @@ namespace SystemClient
     /// progress from DepartedAt / ArrivesAt (clamped). The owner's position is their capsule, or
     /// their stored row position if they are offline (flights of offline players still land).
     /// Created on insert, removed on delete (the row is deleted when the flight lands).
+    /// Shown only while the owner is on the current world and the source (if it still exists) is too.
     /// </summary>
     public sealed class FlightRegistry : MonoBehaviour
     {
         [SerializeField] Bootstrap bootstrap;
         [SerializeField] PlayerRegistry registry;
+        [SerializeField] CurrentWorld currentWorld;
         [Tooltip("Material on the legacy SYSTEM/WavePacketDisc shader (vertex colors).")]
         [SerializeField] Material discMaterial;
         [SerializeField] float scale = 0.35f;
@@ -24,6 +26,7 @@ namespace SystemClient
         {
             public PacketFlight Row;
             public GameObject Root;
+            public MeshRenderer Renderer;
             public Mesh Mesh;
         }
 
@@ -57,8 +60,9 @@ namespace SystemClient
             var mesh = new Mesh { name = $"FlightDisc {row.FlightId}" };
             WavePacketDiscMesh.Fill(mesh, row.Composition);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            go.AddComponent<MeshRenderer>().sharedMaterial = discMaterial;
-            var v = new FlightVisual { Row = row, Root = go, Mesh = mesh };
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = discMaterial;
+            var v = new FlightVisual { Row = row, Root = go, Renderer = mr, Mesh = mesh };
             flights[row.FlightId] = v;
             Place(v, NowMicros());
         }
@@ -79,6 +83,9 @@ namespace SystemClient
         void Place(FlightVisual v, long now)
         {
             var row = v.Row;
+            bool visible = OnCurrentWorld(row);
+            if (v.Renderer.enabled != visible) v.Renderer.enabled = visible;
+            if (!visible) return;
             var from = new Vector3(row.FromPosition.X, row.FromPosition.Y, row.FromPosition.Z);
             Vector3 to = OwnerPosition(row) ?? from;
             long start = row.DepartedAt.MicrosecondsSinceUnixEpoch;
@@ -86,6 +93,16 @@ namespace SystemClient
             float t = duration > 0 ? Mathf.Clamp01((float)((now - start) / (double)duration)) : 1f;
             Vector3 p = Vector3.Lerp(from, to, t);
             v.Root.transform.SetPositionAndRotation(p, Quaternion.FromToRotation(Vector3.up, p.normalized));
+        }
+
+        bool OnCurrentWorld(PacketFlight row)
+        {
+            var conn = bootstrap.Connection;
+            if (conn == null) return false;
+            var owner = conn.Db.Player.Identity.Find(row.Owner);
+            if (owner == null || !currentWorld.IsCurrent(owner.World)) return false;
+            var source = conn.Db.Source.SourceId.Find(row.SourceId);
+            return source == null || currentWorld.IsCurrent(source.WorldId);
         }
 
         Vector3? OwnerPosition(PacketFlight row)

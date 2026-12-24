@@ -11,6 +11,9 @@ namespace SystemClient
     /// Cursor: a click locks and hides it (a user gesture, so it also works in WebGL); Esc
     /// releases it. Mouse look only while locked. This component exists only once the local
     /// player has joined, so the cursor stays free while the join panel shows.
+    /// Travel: from the Travel call until the player row arrives with the new world, the capsule
+    /// holds still and sends no position (a pre-travel position would move the player back on
+    /// the server). ArriveAt then places it at the row's pose.
     /// </summary>
     public sealed class LocalPlayerController : MonoBehaviour
     {
@@ -18,6 +21,8 @@ namespace SystemClient
         const float WalkSpeed = 10f;      // units per second along the surface
         const float TurnDegreesPerPixel = 0.2f;
         const float SendHz = 10f;
+        /// <summary>A hold that no row update ends (lost reply) lifts itself after this long.</summary>
+        const float HoldTimeoutSeconds = 5f;
 
         DbConnection connection;
         Vector3 position;
@@ -25,6 +30,28 @@ namespace SystemClient
         bool dirty;
         float lastSendTime = float.NegativeInfinity;
         float lockRequestedAt = float.NegativeInfinity;
+        float holdUntil = float.NegativeInfinity;
+
+        /// <summary>True while waiting for a travel to land: no movement, no position sends.</summary>
+        public bool Holding => Time.unscaledTime < holdUntil;
+
+        /// <summary>Called right before the Travel reducer is invoked.</summary>
+        public void BeginHold()
+        {
+            holdUntil = Time.unscaledTime + HoldTimeoutSeconds;
+            dirty = false;
+        }
+
+        /// <summary>Travel failed: walk on from where the capsule is.</summary>
+        public void EndHold() => holdUntil = float.NegativeInfinity;
+
+        /// <summary>The player row moved to another world: take its pose and end the hold.</summary>
+        public void ArriveAt(Vector3 rowPosition, Quaternion rowRotation)
+        {
+            Place(rowPosition, rowRotation);
+            dirty = false;
+            EndHold();
+        }
 
         /// <summary>
         /// False while a panel needs the mouse (e.g. the crystal panel): the cursor is released
@@ -35,9 +62,14 @@ namespace SystemClient
         public void Init(DbConnection conn, Vector3 startPosition, Quaternion startRotation)
         {
             connection = conn;
-            position = startPosition.normalized * Radius;
+            Place(startPosition, startRotation);
+        }
+
+        void Place(Vector3 rowPosition, Quaternion rowRotation)
+        {
+            position = rowPosition.normalized * Radius;
             Vector3 up = position.normalized;
-            Vector3 forward = Vector3.ProjectOnPlane(startRotation * Vector3.forward, up);
+            Vector3 forward = Vector3.ProjectOnPlane(rowRotation * Vector3.forward, up);
             if (forward.sqrMagnitude < 1e-6f) forward = Vector3.ProjectOnPlane(Vector3.forward, up);
             if (forward.sqrMagnitude < 1e-6f) forward = Vector3.ProjectOnPlane(Vector3.right, up);
             rotation = Quaternion.LookRotation(forward.normalized, up);
@@ -60,6 +92,7 @@ namespace SystemClient
                 if (keyboard.aKey.isPressed) strafe -= 1f;
             }
             UpdateCursorLock(keyboard, mouse);
+            if (Holding) return;
             if (mouse != null && PointerLock.IsLocked) yaw = mouse.delta.ReadValue().x * TurnDegreesPerPixel;
 
             bool moving = advance != 0f || strafe != 0f;

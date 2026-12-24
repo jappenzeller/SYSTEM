@@ -7,17 +7,20 @@ namespace SystemClient
 {
     /// <summary>
     /// Keeps one capsule per online player row. The local player's capsule gets
-    /// LocalPlayerController, the others RemotePlayerView. Offline rows are hidden,
-    /// deleted rows removed.
+    /// LocalPlayerController, the others RemotePlayerView. Offline rows and players on another
+    /// world are hidden, deleted rows removed. When the local row's World changes (travel), the
+    /// local capsule is placed at the row's position and rotation (no client-side prediction).
     /// </summary>
     public sealed class PlayerRegistry : MonoBehaviour
     {
         [SerializeField] Bootstrap bootstrap;
+        [SerializeField] CurrentWorld currentWorld;
         [SerializeField] CameraFollow cameraFollow;
         [SerializeField] Material localMaterial;
         [SerializeField] Material remoteMaterial;
 
         readonly Dictionary<Identity, GameObject> views = new();
+        (int x, int y, int z)? localWorld;
 
         public int OnlineCount { get; private set; }
 
@@ -38,12 +41,14 @@ namespace SystemClient
         {
             bootstrap.ConnectionBuilt += OnConnectionBuilt;
             bootstrap.SubscriptionReady += SyncAll;
+            currentWorld.WorldChanged += SyncAll;
         }
 
         void OnDestroy()
         {
             bootstrap.ConnectionBuilt -= OnConnectionBuilt;
             bootstrap.SubscriptionReady -= SyncAll;
+            currentWorld.WorldChanged -= SyncAll;
         }
 
         void OnConnectionBuilt(DbConnection conn)
@@ -55,6 +60,7 @@ namespace SystemClient
 
         void SyncAll()
         {
+            if (bootstrap.Connection == null) return;
             foreach (var row in bootstrap.Connection.Db.Player.Iter()) Sync(row);
         }
 
@@ -63,10 +69,12 @@ namespace SystemClient
             bool isLocal = bootstrap.LocalIdentity is Identity me && row.Identity == me;
             var position = new Vector3(row.Position.X, row.Position.Y, row.Position.Z);
             var rotation = new Quaternion(row.Rotation.X, row.Rotation.Y, row.Rotation.Z, row.Rotation.W);
+            // The local capsule follows its own world; others show only on the local player's world.
+            bool visible = row.Online && (isLocal || currentWorld.IsCurrent(row.World));
 
             if (!views.TryGetValue(row.Identity, out var go))
             {
-                if (!row.Online) { RecountOnline(); return; }
+                if (!visible) { RecountOnline(); return; }
                 go = CreateCapsule(row, isLocal);
                 views[row.Identity] = go;
 
@@ -75,6 +83,7 @@ namespace SystemClient
                     var controller = go.AddComponent<LocalPlayerController>();
                     controller.Init(bootstrap.Connection, position, rotation);
                     LocalController = controller;
+                    localWorld = (row.World.X, row.World.Y, row.World.Z);
                     if (cameraFollow != null) cameraFollow.Target = go.transform;
                 }
                 else
@@ -84,11 +93,23 @@ namespace SystemClient
             }
             else
             {
-                go.SetActive(row.Online);
+                bool wasVisible = go.activeSelf;
+                go.SetActive(visible);
                 go.name = CapsuleName(row, isLocal);
-                // The local capsule is driven by input; the server echoes its own positions back.
-                if (!isLocal && go.TryGetComponent<RemotePlayerView>(out var view))
-                    view.SetTarget(position, rotation, snap: false);
+                if (isLocal)
+                {
+                    // The local capsule is driven by input; the server echoes its own positions
+                    // back. Only a world change (travel) moves it to the row's pose.
+                    var world = (row.World.X, row.World.Y, row.World.Z);
+                    if (localWorld != world)
+                    {
+                        localWorld = world;
+                        if (LocalController != null) LocalController.ArriveAt(position, rotation);
+                        if (cameraFollow != null) cameraFollow.Snap();
+                    }
+                }
+                else if (go.TryGetComponent<RemotePlayerView>(out var view))
+                    view.SetTarget(position, rotation, snap: !wasVisible);
             }
             RecountOnline();
         }

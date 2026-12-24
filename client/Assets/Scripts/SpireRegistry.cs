@@ -5,14 +5,16 @@ using UnityEngine;
 namespace SystemClient
 {
     /// <summary>
-    /// Draws the genesis world's spires: a distribution sphere at spire.sphere_position and a
+    /// Draws the current world's spires: a distribution sphere at spire.sphere_position and a
     /// tunnel ring at Unit(direction) * 320, both with up along the outward normal. Ring color
-    /// comes from the direction; brightness follows tunnel.charge / 100, never below a visible minimum.
-    /// Only spires whose world is genesis (coords 0,0,0) are drawn.
+    /// comes from the direction; brightness follows tunnel.charge / 100, never below a visible
+    /// minimum. Active (linked) tunnels are fully bright and pulse slowly. Only spires of the
+    /// local player's current world are drawn; everything is rebuilt when that world changes.
     /// </summary>
     public sealed class SpireRegistry : MonoBehaviour
     {
         [SerializeField] Bootstrap bootstrap;
+        [SerializeField] CurrentWorld currentWorld;
         [SerializeField] GameObject spherePrefab;
         [SerializeField] Material ringMaterial;
 
@@ -25,6 +27,13 @@ namespace SystemClient
         [SerializeField] float ringTubeRadius = 0.15f;
         [Range(0f, 1f)]
         [SerializeField] float minRingBrightness = 0.3f;
+        [Header("Active (linked) tunnels")]
+        [SerializeField] float pulsePeriod = 2.5f;
+        [Tooltip("Emission-like boost on top of full color at the pulse peak.")]
+        [Range(0f, 1f)]
+        [SerializeField] float pulseAmount = 0.6f;
+        [Tooltip("Ring scale at the pulse peak (1 = no growth).")]
+        [SerializeField] float pulseScale = 1.15f;
 
         sealed class SpireVisual
         {
@@ -32,11 +41,11 @@ namespace SystemClient
             public GameObject Ring;
             public Material RingMaterial;
             public Direction Direction;
+            public bool Active;
         }
 
         readonly Dictionary<uint, SpireVisual> visuals = new();
         Mesh ringMesh;
-        uint? genesisId;
 
         public int SpireCount => visuals.Count;
 
@@ -45,48 +54,43 @@ namespace SystemClient
             ringMesh = TorusMesh.Build(ringRadius, ringTubeRadius);
             bootstrap.ConnectionBuilt += OnConnectionBuilt;
             bootstrap.SubscriptionReady += SyncAll;
+            currentWorld.WorldChanged += Rebuild;
         }
 
         void OnDestroy()
         {
             bootstrap.ConnectionBuilt -= OnConnectionBuilt;
             bootstrap.SubscriptionReady -= SyncAll;
+            currentWorld.WorldChanged -= Rebuild;
             foreach (var v in visuals.Values) Destroy(v.RingMaterial);
             Destroy(ringMesh);
         }
 
+        void Rebuild()
+        {
+            foreach (var id in new List<uint>(visuals.Keys)) Remove(id);
+            SyncAll();
+        }
+
         void OnConnectionBuilt(DbConnection conn)
         {
-            conn.Db.World.OnInsert += (_, _) => SyncAll();
             conn.Db.Spire.OnInsert += (_, row) => SyncSpire(row);
             conn.Db.Spire.OnUpdate += (_, _, row) => { Remove(row.SpireId); SyncSpire(row); };
             conn.Db.Spire.OnDelete += (_, row) => Remove(row.SpireId);
             conn.Db.Tunnel.OnInsert += (_, row) => ApplyTunnel(row);
             conn.Db.Tunnel.OnUpdate += (_, _, row) => ApplyTunnel(row);
-            conn.Db.Tunnel.OnDelete += (_, row) => ApplyCharge(row.SpireId, 0f);
-        }
-
-        bool ResolveGenesis()
-        {
-            if (genesisId.HasValue) return true;
-            if (bootstrap.Connection == null) return false;
-            foreach (var w in bootstrap.Connection.Db.World.ByCoords.Filter((0, 0, 0)))
-            {
-                genesisId = w.WorldId;
-                return true;
-            }
-            return false;
+            conn.Db.Tunnel.OnDelete += (_, row) => ApplyTunnelState(row.SpireId, 0f, false);
         }
 
         void SyncAll()
         {
-            if (!ResolveGenesis()) return;
-            foreach (var spire in bootstrap.Connection.Db.Spire.WorldId.Filter(genesisId.Value)) SyncSpire(spire);
+            if (bootstrap.Connection == null || currentWorld.WorldId is not uint world) return;
+            foreach (var spire in bootstrap.Connection.Db.Spire.WorldId.Filter(world)) SyncSpire(spire);
         }
 
         void SyncSpire(Spire spire)
         {
-            if (!ResolveGenesis() || spire.WorldId != genesisId.Value) return;
+            if (!currentWorld.IsCurrent(spire.WorldId)) return;
             if (visuals.ContainsKey(spire.SpireId)) return;
 
             Vector3 up = DirectionInfo.Unit(spire.Direction);
@@ -114,7 +118,8 @@ namespace SystemClient
             };
 
             var tunnel = bootstrap.Connection.Db.Tunnel.SpireId.Find(spire.SpireId);
-            ApplyCharge(spire.SpireId, tunnel != null ? tunnel.Charge : 0f);
+            if (tunnel != null) ApplyTunnel(tunnel);
+            else ApplyTunnelState(spire.SpireId, 0f, false);
         }
 
         void ApplyTunnel(Tunnel tunnel)
@@ -123,19 +128,41 @@ namespace SystemClient
             {
                 var spire = bootstrap.Connection.Db.Spire.SpireId.Find(tunnel.SpireId);
                 if (spire != null) SyncSpire(spire);
-                return; // SyncSpire applies the charge
+                return; // SyncSpire applies the tunnel state
             }
-            ApplyCharge(tunnel.SpireId, tunnel.Charge);
+            ApplyTunnelState(tunnel.SpireId, tunnel.Charge,
+                tunnel.Status == TunnelStatus.Active && tunnel.ConnectedWorldId.HasValue);
         }
 
-        void ApplyCharge(uint spireId, float charge)
+        void ApplyTunnelState(uint spireId, float charge, bool active)
         {
             if (!visuals.TryGetValue(spireId, out var v)) return;
+            v.Active = active;
+            if (!active) v.Ring.transform.localScale = Vector3.one;
             float t = Mathf.Clamp01(charge / WorldConstants.TunnelChargeMax);
-            float brightness = Mathf.Lerp(minRingBrightness, 1f, t);
-            Color c = DirectionInfo.Color(v.Direction) * brightness;
+            SetRingColor(v, Mathf.Lerp(minRingBrightness, 1f, t));
+        }
+
+        static void SetRingColor(SpireVisual v, float brightness)
+        {
+            // Above 1 the color is pushed toward white, so a full ring still visibly pulses.
+            Color baseColor = DirectionInfo.Color(v.Direction);
+            Color c = brightness <= 1f
+                ? baseColor * brightness
+                : Color.Lerp(baseColor, Color.white, brightness - 1f);
             c.a = 1f;
             v.RingMaterial.SetColor("_BaseColor", c);
+        }
+
+        void Update()
+        {
+            float phase = 0.5f + 0.5f * Mathf.Sin(Time.time * 2f * Mathf.PI / pulsePeriod);
+            foreach (var v in visuals.Values)
+            {
+                if (!v.Active) continue;
+                SetRingColor(v, 1f + pulseAmount * phase);
+                v.Ring.transform.localScale = Vector3.one * Mathf.Lerp(1f, pulseScale, phase);
+            }
         }
 
         void Remove(uint spireId)

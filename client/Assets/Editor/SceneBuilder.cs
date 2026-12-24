@@ -97,8 +97,11 @@ namespace SystemClient.Editor
             var bootGo = new GameObject("Bootstrap");
             var bootstrap = bootGo.AddComponent<Bootstrap>();
             var registry = bootGo.AddComponent<PlayerRegistry>();
+            var currentWorld = bootGo.AddComponent<CurrentWorld>();
             Set(bootstrap, "networkManager", networkManager);
+            Set(currentWorld, "bootstrap", bootstrap);
             Set(registry, "bootstrap", bootstrap);
+            Set(registry, "currentWorld", currentWorld);
             Set(registry, "cameraFollow", cameraFollow);
             Set(registry, "localMaterial", localMat);
             Set(registry, "remoteMaterial", remoteMat);
@@ -107,6 +110,7 @@ namespace SystemClient.Editor
             var spiresGo = new GameObject("Spires");
             var spires = spiresGo.AddComponent<SpireRegistry>();
             Set(spires, "bootstrap", bootstrap);
+            Set(spires, "currentWorld", currentWorld);
             Set(spires, "spherePrefab", spherePrefab);
             Set(spires, "ringMaterial", ringMat);
 
@@ -114,12 +118,14 @@ namespace SystemClient.Editor
             var circuitsGo = new GameObject("Circuits");
             var circuits = circuitsGo.AddComponent<CircuitView>();
             Set(circuits, "bootstrap", bootstrap);
+            Set(circuits, "currentWorld", currentWorld);
             Set(circuits, "circuitPrefab", circuitPrefab);
 
             // Sources: wave packet discs, positions computed from the server state fields.
             var sourcesGo = new GameObject("Sources");
             var sources = sourcesGo.AddComponent<SourceRegistry>();
             Set(sources, "bootstrap", bootstrap);
+            Set(sources, "currentWorld", currentWorld);
             Set(sources, "sourcePrefab", sourcePrefab);
             Set(sources, "discMaterial", discMat);
 
@@ -127,12 +133,14 @@ namespace SystemClient.Editor
             var beamsGo = new GameObject("Mining Beams");
             var beams = beamsGo.AddComponent<MiningBeams>();
             Set(beams, "bootstrap", bootstrap);
+            Set(beams, "currentWorld", currentWorld);
             Set(beams, "registry", registry);
             Set(beams, "beamMaterial", beamMat);
 
             var flightsGo = new GameObject("Flights");
             var flights = flightsGo.AddComponent<FlightRegistry>();
             Set(flights, "bootstrap", bootstrap);
+            Set(flights, "currentWorld", currentWorld);
             Set(flights, "registry", registry);
             Set(flights, "discMaterial", discMat);
 
@@ -140,15 +148,17 @@ namespace SystemClient.Editor
             var storageGo = new GameObject("Storage");
             var storage = storageGo.AddComponent<StorageRegistry>();
             Set(storage, "bootstrap", bootstrap);
+            Set(storage, "currentWorld", currentWorld);
             Set(storage, "deviceMaterial", storageMat);
             Set(storage, "labelFont", Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"));
 
             var transfersGo = new GameObject("Transfers");
             var transfers = transfersGo.AddComponent<TransferRegistry>();
             Set(transfers, "bootstrap", bootstrap);
+            Set(transfers, "currentWorld", currentWorld);
             Set(transfers, "discMaterial", discMat);
 
-            BuildUi(bootstrap, registry);
+            BuildUi(bootstrap, registry, currentWorld);
 
             EditorSceneManager.SaveScene(scene, ScenePath);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
@@ -160,7 +170,7 @@ namespace SystemClient.Editor
             Debug.Log($"SceneBuilder: wrote {ScenePath} and set it as the only build scene.");
         }
 
-        static void BuildUi(Bootstrap bootstrap, PlayerRegistry registry)
+        static void BuildUi(Bootstrap bootstrap, PlayerRegistry registry, CurrentWorld currentWorld)
         {
             var font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             var res = new DefaultControls.Resources
@@ -200,10 +210,11 @@ namespace SystemClient.Editor
             var srt = statusGo.GetComponent<RectTransform>();
             srt.anchorMin = srt.anchorMax = srt.pivot = new Vector2(0f, 1f);
             srt.anchoredPosition = new Vector2(16f, -12f);
-            srt.sizeDelta = new Vector2(900f, 70f);
+            srt.sizeDelta = new Vector2(900f, 100f);
             var status = canvasGo.AddComponent<StatusLabel>();
             Set(status, "bootstrap", bootstrap);
             Set(status, "registry", registry);
+            Set(status, "currentWorld", currentWorld);
             Set(status, "label", statusText);
 
             // Join panel, centered.
@@ -252,7 +263,7 @@ namespace SystemClient.Editor
             Set(join, "errorText", error);
 
             BuildCrystalPanel(res, font, canvasGo, bootstrap, registry);
-            BuildMiningUi(res, font, canvasGo, bootstrap, registry);
+            BuildMiningUi(res, font, canvasGo, bootstrap, registry, currentWorld);
         }
 
         static readonly (string Name, float Frequency)[] BaseColors =
@@ -312,7 +323,7 @@ namespace SystemClient.Editor
 
         /// <summary>Mining message (bottom center) and inventory HUD (top right).</summary>
         static void BuildMiningUi(DefaultControls.Resources res, Font font, GameObject canvasGo,
-            Bootstrap bootstrap, PlayerRegistry registry)
+            Bootstrap bootstrap, PlayerRegistry registry, CurrentWorld currentWorld)
         {
             var message = MakeText(res, font, canvasGo.transform, "Mining Message", "", 26,
                 Vector2.zero, new Vector2(1200f, 50f));
@@ -322,8 +333,8 @@ namespace SystemClient.Editor
             message.alignment = TextAnchor.MiddleCenter;
             message.color = new Color(1f, 0.9f, 0.5f);
             var hint = MakeText(res, font, canvasGo.transform, "Mining Hint",
-                "E: mine the nearest matching source / stop     P: place storage     T: send inventory to storage", 20,
-                Vector2.zero, new Vector2(1200f, 36f));
+                "E: mine / stop     P: place storage     T: send inventory to storage     F: travel through tunnel     C: charge tunnel", 20,
+                Vector2.zero, new Vector2(1400f, 36f));
             var hrt = hint.GetComponent<RectTransform>();
             hrt.anchorMin = hrt.anchorMax = hrt.pivot = new Vector2(0.5f, 0f);
             hrt.anchoredPosition = new Vector2(0f, 24f);
@@ -336,11 +347,18 @@ namespace SystemClient.Editor
             var mining = canvasGo.AddComponent<MiningController>();
             Set(mining, "bootstrap", bootstrap);
             Set(mining, "registry", registry);
+            Set(mining, "currentWorld", currentWorld);
             Set(mining, "message", hudMessage);
 
             var storageInput = canvasGo.AddComponent<StorageController>();
             Set(storageInput, "bootstrap", bootstrap);
             Set(storageInput, "message", hudMessage);
+
+            var travelInput = canvasGo.AddComponent<TravelController>();
+            Set(travelInput, "bootstrap", bootstrap);
+            Set(travelInput, "registry", registry);
+            Set(travelInput, "currentWorld", currentWorld);
+            Set(travelInput, "message", hudMessage);
 
             var hudGo = DefaultControls.CreatePanel(res);
             hudGo.name = "Inventory HUD";
@@ -370,6 +388,8 @@ namespace SystemClient.Editor
             var storageLine = HudText(res, font, hudGo.transform, "Storage", "Storage: none (P to place)", 20);
             storageLine.GetComponent<LayoutElement>().preferredHeight = 2 * 20 + 12f;
             var tunnelLine = HudText(res, font, hudGo.transform, "Tunnel", "", 20);
+            // Two lines: the tunnel, then the linked world for Active tunnels.
+            tunnelLine.GetComponent<LayoutElement>().preferredHeight = 2 * 20 + 12f;
 
             var hud = canvasGo.AddComponent<InventoryHud>();
             Set(hud, "bootstrap", bootstrap);
@@ -381,6 +401,7 @@ namespace SystemClient.Editor
             Set(hud, "registry", registry);
             Set(hud, "storageText", storageLine);
             Set(hud, "tunnelText", tunnelLine);
+            Set(hud, "currentWorld", currentWorld);
         }
 
         static Text HudText(DefaultControls.Resources res, Font font, Transform parent, string name, string text, int size)

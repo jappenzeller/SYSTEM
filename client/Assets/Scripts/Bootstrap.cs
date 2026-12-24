@@ -67,6 +67,8 @@ namespace SystemClient
                     }
                     Debug.Log($"Bootstrap: connected as {identity}.");
 
+                    // Everything, all worlds (slice 5 design decision 4); registries filter by
+                    // CurrentWorld. A nearby-worlds cache would change only this list.
                     conn.SubscriptionBuilder()
                         .OnApplied(_ =>
                         {
@@ -89,7 +91,7 @@ namespace SystemClient
                         .AddQuery(q => q.From.MiningSession())
                         .AddQuery(q => q.From.PacketFlight())
                         .AddQuery(q => q.From.StorageDevice())
-                        .AddQuery(q => q.From.Transfer())
+                        .AddQuery(q => q.From.NetworkTransfer())
                         .Subscribe();
                 })
                 .OnConnectError(e =>

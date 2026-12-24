@@ -9,12 +9,14 @@ namespace SystemClient
     /// <summary>
     /// One thin line per mining_session row (local and remote): from the miner's capsule to the
     /// source's live position, in the color of the miner's crystal. Created on insert, removed on
-    /// delete. Hidden while either end is missing (miner offline, source not drawn).
+    /// delete. Hidden while either end is missing (miner offline or on another world, source not
+    /// on the current world).
     /// </summary>
     public sealed class MiningBeams : MonoBehaviour
     {
         [SerializeField] Bootstrap bootstrap;
         [SerializeField] PlayerRegistry registry;
+        [SerializeField] CurrentWorld currentWorld;
         [Tooltip("Unlit material; each beam gets an instance tinted with the crystal color.")]
         [SerializeField] Material beamMaterial;
         [SerializeField] float width = 0.12f;
@@ -82,7 +84,7 @@ namespace SystemClient
             {
                 var capsule = registry.CapsuleOf(b.Row.Miner);
                 var source = conn.Db.Source.SourceId.Find(b.Row.SourceId);
-                bool visible = capsule != null && source != null;
+                bool visible = capsule != null && source != null && currentWorld.IsCurrent(source.WorldId);
                 if (b.Line.enabled != visible) b.Line.enabled = visible;
                 if (!visible) continue;
 

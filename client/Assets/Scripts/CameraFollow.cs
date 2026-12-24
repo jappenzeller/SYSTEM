@@ -28,6 +28,9 @@ namespace SystemClient
         bool snapped;
         float pitch;
 
+        /// <summary>Jump to the target next frame instead of easing (after travel).</summary>
+        public void Snap() => snapped = false;
+
         void Awake() => pitch = startPitch;
 
         void LateUpdate()
