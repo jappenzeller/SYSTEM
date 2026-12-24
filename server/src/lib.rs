@@ -40,6 +40,7 @@ use consts::*;
 pub mod geom;
 pub mod mining;
 pub mod mining_rules;
+pub mod packet_path;
 pub mod sources;
 pub mod transfer_rules;
 pub mod transfers;

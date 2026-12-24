@@ -4,16 +4,20 @@
 //! - `neighbors`, `shortest_path`: the distribution-sphere graph of one world (spheres within
 //!   `NEIGHBOR_DISTANCE` are linked).
 //! - `route`: the cross-world graph (slice 5): nodes are (world, sphere); spheres of one world
-//!   within `NEIGHBOR_DISTANCE` are linked by leg time, linked Active tunnels by
-//!   `TUNNEL_CROSSING_MS`. Built per transfer from the spire and tunnel rows.
-//! - `arrival_offsets_ms`: when each waypoint is reached.
+//!   within `NEIGHBOR_DISTANCE` are linked, weighted by the arc leg time at node height
+//!   (slice 5b, `packet_path::leg_ms`), linked Active tunnels by `TUNNEL_CROSSING_MS`. Built
+//!   per transfer from the spire and tunnel rows.
+//! - Timing (path shape, pulses, streams) is in `packet_path`.
 //! - `network_fee`: the one absorption rule (slice 5). Every sphere a transfer reaches, and
 //!   every direct charge, takes its tunnel's matching packets through it.
 //! - `subtract`, `count_of`, `fits_capacity`: covering a send from the inventory and the
 //!   device capacity with reservations.
 
 use crate::geom::{self, V3};
+use crate::packet_path;
 use crate::wave::{self, Sample};
+
+pub use crate::packet_path::{TRANSFER_SPEED, TUNNEL_CROSSING_MS};
 
 // ---- Constants (placeholders until the dynamics analysis; keep them here) -------------
 
@@ -21,15 +25,9 @@ use crate::wave::{self, Sample};
 pub const FEE_PACKETS_PER_POINT: u32 = 5;
 /// Tunnel charge cap (same value as `consts::TUNNEL_CHARGE_MAX`).
 pub const CHARGE_MAX: f32 = 100.0;
-/// Transfer packets travel at this many units per second along straight legs.
-pub const TRANSFER_SPEED: f32 = 5.0;
 /// Spheres closer than this (straight line) are linked. At radius 310 it gives
 /// cardinal 4, edge 4 and vertex 3 neighbors.
 pub const NEIGHBOR_DISTANCE: f32 = 250.0;
-/// Optional wait at each sphere before the next leg.
-pub const SPHERE_DWELL_MS: u64 = 0;
-/// Time for a transfer to cross a linked tunnel pair to the other world.
-pub const TUNNEL_CROSSING_MS: u64 = 5_000;
 /// A storage device holds at most this many packets per color (landed + reserved).
 pub const DEVICE_CAPACITY_PER_COLOR: u32 = 1000;
 
@@ -104,30 +102,6 @@ pub fn shortest_path(spheres: &[V3], from: usize, to: usize) -> Option<Vec<usize
     Some(path)
 }
 
-/// Time offset (ms from the start) at which each waypoint is reached. Waypoints carry their
-/// world: a leg between two waypoints on the same world is a straight line at
-/// `TRANSFER_SPEED`; a leg between worlds (a tunnel crossing) takes `TUNNEL_CROSSING_MS`.
-/// After each intermediate waypoint the packet waits `dwell_ms`. The first offset is 0.
-pub fn arrival_offsets_ms(waypoints: &[(u32, V3)], dwell_ms: u64) -> Vec<u64> {
-    let mut out = Vec::with_capacity(waypoints.len());
-    let mut t = 0u64;
-    for (i, (w, p)) in waypoints.iter().enumerate() {
-        if i > 0 {
-            if i > 1 {
-                t += dwell_ms;
-            }
-            let (pw, pp) = waypoints[i - 1];
-            t += if pw == *w {
-                (geom::length(geom::sub(*p, pp)) / TRANSFER_SPEED * 1000.0).round() as u64
-            } else {
-                TUNNEL_CROSSING_MS
-            };
-        }
-        out.push(t);
-    }
-    out
-}
-
 /// A sphere in the cross-world graph.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
@@ -136,7 +110,7 @@ pub struct Node {
 }
 
 /// Shortest path (by time, ms) from node `from` to node `to`. Edges: nodes on the same world
-/// closer than `NEIGHBOR_DISTANCE` (cost: leg time at `TRANSFER_SPEED`), and each `links`
+/// closer than `NEIGHBOR_DISTANCE` (cost: the arc leg time, `packet_path::leg_ms`), and each `links`
 /// pair (a linked Active tunnel pair; cost `TUNNEL_CROSSING_MS`, both ways). Includes both
 /// ends; `[from]` if equal. `None` if unreachable (e.g. no Active tunnel to that world).
 pub fn route(nodes: &[Node], links: &[(usize, usize)], from: usize, to: usize) -> Option<Vec<usize>> {
@@ -150,7 +124,7 @@ pub fn route(nodes: &[Node], links: &[(usize, usize)], from: usize, to: usize) -
             if nodes[i].world == nodes[j].world {
                 let d = geom::length(geom::sub(nodes[i].pos, nodes[j].pos));
                 if d < NEIGHBOR_DISTANCE {
-                    let ms = (d / TRANSFER_SPEED * 1000.0) as f64;
+                    let ms = packet_path::leg_ms(nodes[i].world, nodes[i].pos, nodes[j].world, nodes[j].pos) as f64;
                     adj[i].push((j, ms));
                     adj[j].push((i, ms));
                 }
@@ -387,28 +361,6 @@ mod tests {
         assert_eq!(nearest(&[], [0.0, 0.0, 0.0]), None);
     }
 
-    fn w(p: V3) -> (u32, V3) {
-        (1, p)
-    }
-
-    #[test]
-    fn leg_times_at_5_per_second() {
-        let wp = [w([0.0, 0.0, 0.0]), w([10.0, 0.0, 0.0]), w([10.0, 25.0, 0.0])];
-        assert_eq!(arrival_offsets_ms(&wp, 0), vec![0, 2000, 7000]);
-        // Dwell after the intermediate waypoint only.
-        assert_eq!(arrival_offsets_ms(&wp, 500), vec![0, 2000, 7500]);
-        assert_eq!(arrival_offsets_ms(&[w([1.0, 2.0, 3.0])], 0), vec![0]);
-    }
-
-    #[test]
-    fn crossing_leg_takes_the_crossing_time() {
-        let wp = [(1, [0.0, 300.0, 0.0]), (1, [0.0, 310.0, 0.0]), (2, [0.0, -310.0, 0.0]), (2, [0.0, -300.0, 5.0])];
-        let t = arrival_offsets_ms(&wp, 0);
-        assert_eq!(t[1], 2000);
-        assert_eq!(t[2], 2000 + TUNNEL_CROSSING_MS);
-        assert_eq!(t[3], 2000 + TUNNEL_CROSSING_MS + 2236);
-    }
-
     fn two_worlds() -> (Vec<Node>, usize, usize) {
         // World 1 and world 2, each with all 26 spheres; world 1's North (+Y) is linked to
         // world 2's South (-Y).
@@ -439,6 +391,31 @@ mod tests {
         // Same world still uses the plain graph.
         let n = idx((0, 1, 0));
         assert_eq!(route(&nodes, &links, east1, n).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn arc_weights_pick_the_same_routes_as_straight_legs() {
+        // Every pair on one world: the arc-weighted route visits the same number of spheres
+        // as the old straight-line shortest path, and is the same path unless there is a tie.
+        let sp = spheres();
+        let nodes: Vec<Node> = sp.iter().map(|&p| Node { world: 1, pos: p }).collect();
+        let mut same = 0;
+        for a in 0..sp.len() {
+            for b in 0..sp.len() {
+                let old = shortest_path(&sp, a, b).unwrap();
+                let new = route(&nodes, &[], a, b).unwrap();
+                assert_eq!(old.len(), new.len(), "{:?} → {:?}", LATTICE[a], LATTICE[b]);
+                if old == new {
+                    same += 1;
+                }
+            }
+        }
+        // The standard cases: neighbor, North → East through the edge, North → South.
+        let (n, ne, e, s_) = (idx((0, 1, 0)), idx((1, 1, 0)), idx((1, 0, 0)), idx((0, -1, 0)));
+        assert_eq!(route(&nodes, &[], n, ne), Some(vec![n, ne]));
+        assert_eq!(route(&nodes, &[], n, e), Some(vec![n, ne, e]));
+        assert_eq!(route(&nodes, &[], n, s_), shortest_path(&sp, n, s_));
+        assert!(same * 10 >= 26 * 26 * 9, "only {same} of 676 identical");
     }
 
     #[test]

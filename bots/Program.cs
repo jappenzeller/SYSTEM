@@ -51,6 +51,7 @@ var conn = DbConnection.Builder()
             .AddQuery(q => q.From.StorageDevice())
             .AddQuery(q => q.From.Transfer())
             .AddQuery(q => q.From.NetworkTransfer())
+            .AddQuery(q => q.From.OutboundStream())
             .Subscribe();
     })
     .OnConnectError(e => { Log($"Connection failed: {e.Message}"); running = false; exitCode = 1; })

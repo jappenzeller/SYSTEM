@@ -6,11 +6,12 @@ namespace SystemBots;
 
 /// <summary>
 /// The store step of the bot loop, used by <see cref="Miner"/> when the inventory is full.
-/// Slice 4: places the bot's storage device if it has none and sends the whole landed
-/// inventory to it. Slice 5: if the device has no room for it (1000 per color), walks to the
-/// nearest non-full tunnel of the bot's color on its current world and calls charge_tunnel;
-/// the tunnel's fee takes what it needs and the rest comes back. Logs placement, sends with
-/// their routes (worlds included), the fee at each sphere, deliveries and returns.
+/// Slice 4: places the bot's storage device if it has none. Slice 5b: starts a stream of what
+/// fits in the device (1000 per color, landed + reserved); if nothing fits, walks to the
+/// nearest non-full tunnel of the bot's color on its current world and starts a charge stream.
+/// Either way it waits until the stream has ended and every packet in flight is back before
+/// the next action. Logs stream start and end, each emitted transfer with its planned
+/// arrival times, the fee at each node, deliveries and returns.
 /// </summary>
 public sealed class Storer
 {
@@ -29,12 +30,15 @@ public sealed class Storer
     bool _placePending;
     bool _placedTwice;
     bool _sendPending;
-    bool _chargePending;
     double _retryAt;
     Vector3? _farTarget;
     string _farName = "";
     uint? _chargeTarget;
     bool _noTunnelLogged;
+    bool _storeNowDone;
+    bool _chargeFirstDone;
+    double? _cancelAt;
+    bool _cancelled;
 
     static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
     static double Now => Clock.Elapsed.TotalSeconds;
@@ -53,12 +57,33 @@ public sealed class Storer
             _placePending = false;
             if (ctx.Event.Status is Status.Failed(var r)) _log($"place_storage failed: {r}");
         };
+        conn.Reducers.OnCancelStream += ctx =>
+        {
+            if (ctx.Event.CallerIdentity != _me) return;
+            _log(ctx.Event.Status is Status.Failed(var r) ? $"cancel_stream failed: {r}" : "cancel_stream committed.");
+        };
+        conn.Db.OutboundStream.OnInsert += (_, st) =>
+        {
+            if (st.Owner != _me) return;
+            _log($"Stream started: {st.Kind}, {st.TotalPackets} packets ({Frequencies.Describe(st.Remaining)}), target {(st.DeviceId is ulong d ? $"device {d}" : SpireName(st.SpireId ?? 0))}.");
+            if (_config.TestCancelAfter > 0 && !_cancelled && _cancelAt is null)
+            {
+                _cancelAt = Now + _config.TestCancelAfter;
+                _log($"TestCancelAfter: will cancel in {_config.TestCancelAfter:F0} s.");
+            }
+        };
+        conn.Db.OutboundStream.OnDelete += (_, st) =>
+        {
+            if (st.Owner != _me) return;
+            _sendPending = false;
+            _log("Stream ended (see the server log for counts); waiting for its transfers to finish.");
+        };
         conn.Reducers.OnSendToStorage += (ctx, comp) =>
         {
             if (ctx.Event.CallerIdentity != _me) return;
-            _sendPending = false;
             if (ctx.Event.Status is Status.Failed(var r))
             {
+                _sendPending = false;
                 _log($"send_to_storage({Frequencies.Describe(comp)}) failed: {r}. Retrying in {RetryAfter:F0} s.");
                 _retryAt = Now + RetryAfter;
             }
@@ -68,7 +93,6 @@ public sealed class Storer
             if (ctx.Event.CallerIdentity != _me) return;
             if (ctx.Event.Status is Status.Failed(var r))
             {
-                _chargePending = false;
                 _chargeTarget = null;
                 _log($"charge_tunnel({SpireName(spireId)}) failed: {r}. Retrying in {RetryAfter:F0} s.");
                 _retryAt = Now + RetryAfter;
@@ -95,7 +119,8 @@ public sealed class Storer
             if (t.Owner != _me) return;
             var eta = (t.ArrivalTimes[^1].MicrosecondsSinceUnixEpoch - t.ArrivalTimes[0].MicrosecondsSinceUnixEpoch) / 1e6;
             var worlds = string.Join(",", t.WaypointWorlds);
-            _log($"{t.Kind} transfer {t.TransferId}: {Frequencies.Describe(t.Composition)}, route {RouteText(t.Route)}, waypoint worlds [{worlds}], done in {eta:F1} s.");
+            var times = string.Join(", ", t.ArrivalTimes.Select(a => DateTimeOffset.FromUnixTimeMilliseconds(a.MicrosecondsSinceUnixEpoch / 1000).ToString("HH:mm:ss.fff")));
+            _log($"{t.Kind} transfer {t.TransferId}: {Frequencies.Describe(t.Composition)}, route {RouteText(t.Route)}, waypoint worlds [{worlds}], planned arrivals [{times}], done in {eta:F1} s.");
         };
         conn.Db.NetworkTransfer.OnUpdate += (_, o, n) =>
         {
@@ -111,11 +136,7 @@ public sealed class Storer
         conn.Db.NetworkTransfer.OnDelete += (_, t) =>
         {
             if (t.Owner != _me) return;
-            if (t.Kind == TransferKind.Charge)
-            {
-                _chargePending = false;
-                _chargeTarget = null;
-            }
+            if (t.Kind == TransferKind.Charge) _chargeTarget = null;
             _log($"Transfer {t.TransferId} ended carrying {Frequencies.Describe(t.Composition)}. Route tunnels now: {string.Join(", ", t.Route.Select(id => $"{SpireName(id)} {TunnelText(id)}"))}.");
         };
         conn.Db.Tunnel.OnUpdate += (_, o, n) =>
@@ -132,9 +153,16 @@ public sealed class Storer
     /// </summary>
     public bool Update(SphereWalker walker, float dt, Inventory inv)
     {
-        if (_chargePending) return true;               // packets are up at the tunnel
+        if (_cancelAt is double at && Now >= at && !_cancelled)
+        {
+            _cancelled = true;
+            _log("TestCancelAfter: calling cancel_stream.");
+            _conn.Reducers.CancelStream();
+        }
+        if (_conn.Db.OutboundStream.Owner.Find(_me) is not null) return true; // stream still emitting
+        if (OwnTransfersInFlight()) return true;       // wait until every emitted transfer has ended
         if (inv.ReservedPackets > 0) return true;      // let flights (or a charge return) land first
-        if (inv.TotalPackets == 0) return false;
+        if (inv.TotalPackets == 0) { _storeNowDone = true; return false; }
         if (_sendPending || Now < _retryAt) return true;
 
         var device = _conn.Db.StorageDevice.Owner.Find(_me);
@@ -150,14 +178,28 @@ public sealed class Storer
             return true;
         }
 
-        if (HasRoom(device, inv)) return Send(walker, dt, device, inv);
+        if (_config.TestChargeFirst && !_chargeFirstDone) return Charge(walker, dt, inv);
+        var fits = Fitting(device, inv);
+        if (fits.Count > 0) return Send(walker, dt, device, fits);
         return Charge(walker, dt, inv);
     }
 
-    bool HasRoom(StorageDevice d, Inventory inv) => inv.Composition.All(s =>
-        Count(d.Composition, s.Frequency) + Count(d.Reserved, s.Frequency) + s.Count <= DeviceCapacity);
+    /// <summary>StoreNow: true until the first store step has started (or there was nothing to store).</summary>
+    public bool WantsStoreNow(Inventory inv) => _config.StoreNow && !_storeNowDone && inv.TotalPackets > 0;
 
-    bool Send(SphereWalker walker, float dt, StorageDevice device, Inventory inv)
+    /// <summary>A stream of ours is emitting, or one of our transfers is still on its way.</summary>
+    public bool Busy => _conn.Db.OutboundStream.Owner.Find(_me) is not null || OwnTransfersInFlight();
+
+    bool OwnTransfersInFlight() => _conn.Db.NetworkTransfer.Owner.Filter(_me).Any();
+
+    /// <summary>The part of the inventory that fits in the device (per color: 1000 − landed − reserved).</summary>
+    List<WaveSample> Fitting(StorageDevice d, Inventory inv) => inv.Composition
+        .Select(s => new WaveSample(s.Frequency, s.Amplitude, s.Phase,
+            Math.Min(s.Count, (uint)Math.Max(0, (long)DeviceCapacity - Count(d.Composition, s.Frequency) - Count(d.Reserved, s.Frequency)))))
+        .Where(s => s.Count > 0)
+        .ToList();
+
+    bool Send(SphereWalker walker, float dt, StorageDevice device, List<WaveSample> send)
     {
         if (_config.TestFarStorage)
         {
@@ -182,8 +224,9 @@ public sealed class Storer
             }
         }
         _sendPending = true;
-        _log($"Sending the whole inventory to device {device.DeviceId} (world {device.WorldId}): {Frequencies.Describe(inv.Composition)}.");
-        _conn.Reducers.SendToStorage(inv.Composition);
+        _storeNowDone = true;
+        _log($"Starting a stream to device {device.DeviceId} (world {device.WorldId}) of what fits: {Frequencies.Describe(send)}.");
+        _conn.Reducers.SendToStorage(send);
         _farTarget = null;
         return true;
     }
@@ -215,7 +258,7 @@ public sealed class Storer
             walker.StepToward(anchor, _config.WalkSpeed, dt);
             return true;
         }
-        _chargePending = true;
+        _chargeFirstDone = true;
         _log($"Calling charge_tunnel({SpireName(target.SpireId)}) with {Frequencies.Describe(inv.Composition)}; tunnel {TunnelText(target.SpireId)}.");
         _conn.Reducers.ChargeTunnel(target.SpireId);
         return true;

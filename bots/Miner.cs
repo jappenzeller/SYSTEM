@@ -176,9 +176,9 @@ public sealed class Miner
         }
 
         var inv = _conn.Db.Inventory.Owner.Find(_me);
-        if (inv is not null && inv.TotalPackets + inv.ReservedPackets >= InventoryCap)
+        if (inv is not null && (inv.TotalPackets + inv.ReservedPackets >= InventoryCap || _storer.WantsStoreNow(inv) || _storer.Busy))
         {
-            // Slice 4: store the whole inventory, then mine again.
+            // Store (slice 5b: a stream), then mine again.
             if (_storer.Update(walker, dt, inv)) return;
             if (!_idleLogged) _log($"Inventory full ({InventoryText()}); idling.");
             _idleLogged = true;

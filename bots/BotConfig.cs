@@ -37,6 +37,12 @@ public sealed class BotConfig
     public bool TestTravel { get; set; } = false;
     /// <summary>Test only: place the storage device under this cardinal spire (e.g. Forward) instead of where the bot stands.</summary>
     public string StorageNear { get; set; } = "";
+    /// <summary>Test only: run the store step once at start with whatever the inventory holds (not only when full).</summary>
+    public bool StoreNow { get; set; } = false;
+    /// <summary>Test only: the first store step charges the nearest non-full tunnel of the bot's color, even if the device has room.</summary>
+    public bool TestChargeFirst { get; set; } = false;
+    /// <summary>Test only: this many seconds after the bot's first stream starts, call cancel_stream (0 = never).</summary>
+    public float TestCancelAfter { get; set; } = 0f;
 
     public string ResolvedCrystalColor => CrystalColor.Length > 0 ? CrystalColor : BotName switch
     {

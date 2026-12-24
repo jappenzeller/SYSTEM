@@ -1,10 +1,21 @@
-//! Slices 4 and 5: storage devices, network transfers, cross-world routing, the network fee
-//! and direct tunnel charging. Pure rules are in `transfer_rules`.
+//! Slices 4, 5 and 5b: storage devices, streams, network transfers, cross-world routing, the
+//! network fee and tunnel charging. Pure rules are in `transfer_rules` and `packet_path`.
 //!
-//! A network transfer is planned in full when it is sent: the route (spire ids, possibly on
-//! several worlds), the waypoints with the world of each, and the arrival time at each. One
-//! `network_transfer_step` one-shot row is pending per transfer, at the next waypoint's
-//! arrival time; each step schedules the following one.
+//! Slice 5b: `send_to_storage` and `charge_tunnel` start an `outbound_stream` (one per
+//! player). One `stream_pulse` one-shot row, rescheduled to the next 2 s grid instant while
+//! any stream exists, drives all streams: each pulse a stream emits up to
+//! `STREAM_PACKETS_PER_PULSE` packets as one network transfer from the player's current
+//! position and world, routed then. No route (or, for a charge, a full tunnel or another
+//! world) stops the stream and returns the rest. `cancel_stream` does the same on request.
+//!
+//! A network transfer is planned in full when it is emitted: the route (spire ids, possibly
+//! on several worlds), the waypoints with the world of each, and the arrival time at each
+//! (`packet_path::timeline`: rise / arc / drop at 5 u/s, departures on the 2 s and 10 s
+//! pulses). One `network_transfer_step` one-shot row is pending per transfer, at the next
+//! waypoint's arrival time; each step schedules the following one. Transfers arriving at the
+//! same node at the same instant are handled together, in transfer id (send) order, by the
+//! first of their steps to run; the others' steps then find they are stale and do nothing.
+//! Pooling (the same node, next node and departure) is derived by clients; rows never merge.
 //!
 //! - At every sphere (any world): `transfer_rules::network_fee` takes the tunnel's matching
 //!   packets it still needs (`absorb_at`). The transfer shrinks, and so does what its
@@ -14,9 +25,11 @@
 //! - Kind `Charge` (`charge_tunnel`): the route is one sphere; what the tunnel didn't take
 //!   returns down to the player's inventory.
 //!
-//! Capacity is reserved at send: the inventory loses the composition at once; the device's
-//! `reserved` (Storage) or the inventory's `reserved_packets` (Charge, for the return leg)
-//! gains it. Routing is built per transfer from the `spire` and `tunnel` rows; nothing is
+//! Capacity is reserved when a stream starts: the inventory loses the composition at once
+//! and its `reserved_packets` gains it (outbound packets still count against the 300 cap, so
+//! a cancel can always return them); for Storage the device's `reserved` gains it too. A
+//! Storage emission releases the inventory's share of that batch; a Charge transfer keeps it
+//! until its leftovers return. Routing is built per transfer from the `spire` and `tunnel` rows; nothing is
 //! cached.
 //!
 //! Migration note: 2.19 auto-migration can append a column only with a constant
@@ -24,14 +37,13 @@
 //! needs the world of every waypoint, so transfers moved to the new `network_transfer` table.
 //! The slice 4 `transfer` and `transfer_step` tables are kept unchanged and unused.
 
-use std::time::Duration;
-
-use spacetimedb::{Identity, ReducerContext, ScheduleAt, SpacetimeType, Table, TimeDuration, Timestamp};
+use spacetimedb::{Identity, ReducerContext, ScheduleAt, SpacetimeType, Table, Timestamp};
 
 use crate::geom::V3;
 use crate::mining::{inventory, Inventory};
 use crate::sources::WaveSample;
-use crate::transfer_rules::{self as rules, Node, SPHERE_DWELL_MS};
+use crate::packet_path::{self as path, PULSE_SHORT_MS, STREAM_PACKETS_PER_PULSE};
+use crate::transfer_rules::{self as rules, Node};
 use crate::wave::{self, Sample};
 use crate::world::{self as worlds, spire, tunnel, world, Spire, Tunnel, TunnelStatus};
 use crate::world_rules;
@@ -132,6 +144,35 @@ pub struct NetworkTransferStep {
     pub transfer_id: u64,
 }
 
+/// A player's send in progress (slice 5b): what is still to leave, a few packets per pulse.
+/// One per player; deleted when empty, stopped or cancelled.
+#[spacetimedb::table(accessor = outbound_stream, public)]
+pub struct OutboundStream {
+    #[primary_key]
+    pub owner: Identity,
+    pub kind: TransferKind,
+    /// Storage: the destination device.
+    pub device_id: Option<u64>,
+    /// Charge: the tunnel's spire.
+    pub spire_id: Option<u32>,
+    /// Packets not yet emitted, normalized.
+    pub remaining: Vec<WaveSample>,
+    /// Packets the stream started with.
+    pub total_packets: u32,
+    /// Transfers emitted so far.
+    pub transfers_emitted: u32,
+    pub created_at: Timestamp,
+}
+
+/// One-shot at the next 2 s grid instant while any stream exists; drives all streams.
+#[spacetimedb::table(accessor = stream_pulse, scheduled(pulse_streams))]
+pub struct StreamPulse {
+    #[primary_key]
+    #[auto_inc]
+    pub scheduled_id: u64,
+    pub scheduled_at: ScheduleAt,
+}
+
 // ---- Helpers --------------------------------------------------------------------------
 
 fn arr(v: &Vec3) -> V3 { [v.x, v.y, v.z] }
@@ -212,8 +253,12 @@ impl Graph {
     }
 }
 
-/// Inserts a network transfer and its first step, after the caller has committed the
-/// inventory and destination reservations. Returns the row.
+fn ms_of(t: Timestamp) -> u64 { (t.to_micros_since_unix_epoch() / 1000).max(0) as u64 }
+fn ts_of(ms: u64) -> Timestamp { Timestamp::from_micros_since_unix_epoch(ms as i64 * 1000) }
+
+/// Inserts a network transfer emitted at `emit_ms` and its first step, after the caller has
+/// committed the reservations. The timeline is `packet_path::timeline`. Returns the row.
+#[allow(clippy::too_many_arguments)]
 fn launch(
     ctx: &ReducerContext,
     owner: Identity,
@@ -222,12 +267,10 @@ fn launch(
     send: &[Sample],
     route: Vec<u32>,
     waypoints: Vec<(u32, Vec3)>,
+    emit_ms: u64,
 ) -> NetworkTransfer {
     let wp: Vec<(u32, V3)> = waypoints.iter().map(|(w, p)| (*w, arr(p))).collect();
-    let arrival_times: Vec<Timestamp> = rules::arrival_offsets_ms(&wp, SPHERE_DWELL_MS)
-        .into_iter()
-        .map(|ms| ctx.timestamp + TimeDuration::from(Duration::from_millis(ms)))
-        .collect();
+    let arrival_times: Vec<Timestamp> = path::timeline(&wp, emit_ms).into_iter().map(ts_of).collect();
     let first_at = arrival_times[1];
     let t = ctx.db.network_transfer().insert(NetworkTransfer {
         transfer_id: 0,
@@ -245,8 +288,26 @@ fn launch(
     t
 }
 
-fn eta_ms(ctx: &ReducerContext, t: &NetworkTransfer) -> i64 {
-    (t.arrival_times.last().unwrap().to_micros_since_unix_epoch() - ctx.timestamp.to_micros_since_unix_epoch()) / 1000
+/// "emit 12:00:04.000; dep 04.000 → North(1)@w1 05.800; dep 10.000 → ...": the planned
+/// departures (derived as arrival − leg time) and arrivals, seconds within the minute.
+fn plan_label(ctx: &ReducerContext, t: &NetworkTransfer) -> String {
+    let wp: Vec<(u32, V3)> = t.waypoints.iter().zip(&t.waypoint_worlds).map(|(p, w)| (*w, arr(p))).collect();
+    let arrivals: Vec<u64> = t.arrival_times.iter().map(|x| ms_of(*x)).collect();
+    let sec = |ms: u64| format!("{:02}.{:03}", (ms / 1000) % 60, ms % 1000);
+    let n = wp.len();
+    let mut out = format!("emit {}", sec(arrivals[0]));
+    for i in 0..n - 1 {
+        let to = if i + 2 == n {
+            match t.kind {
+                TransferKind::Storage => "device".to_string(),
+                TransferKind::Charge => "player".to_string(),
+            }
+        } else {
+            spire_label(ctx, t.route[i])
+        };
+        out += &format!("; dep {} → {to} {}", sec(path::departure_ms(&wp, &arrivals, i)), sec(arrivals[i + 1]));
+    }
+    out
 }
 
 // ---- Reducers -------------------------------------------------------------------------
@@ -280,14 +341,19 @@ pub fn place_storage(ctx: &ReducerContext) -> Result<(), String> {
     Ok(())
 }
 
-/// Sends `composition` from the caller's inventory to their storage device, on any world a
-/// path of Active tunnels reaches. The whole trip is planned now; see the module doc.
+/// Starts a stream of `composition` from the caller's inventory to their storage device, on
+/// any world a path of Active tunnels reaches. The packets leave the inventory now; the
+/// device reserves room for all of them. See the module doc.
 #[spacetimedb::reducer]
 pub fn send_to_storage(ctx: &ReducerContext, composition: Vec<WaveSample>) -> Result<(), String> {
     let sender = ctx.sender();
     let send = wave::normalize(&to_samples(&composition));
-    if wave::total(&send) == 0 {
+    let n = wave::total(&send);
+    if n == 0 {
         return Err("Nothing to send".into());
+    }
+    if ctx.db.outbound_stream().owner().find(sender).is_some() {
+        return Err("You are already sending (cancel the stream first)".into());
     }
     let (world_id, start) = player_world(ctx, sender)?;
     let device = ctx.db.storage_device().owner().find(sender).ok_or("You have no storage device")?;
@@ -296,43 +362,42 @@ pub fn send_to_storage(ctx: &ReducerContext, composition: Vec<WaveSample>) -> Re
     let landed = to_samples(&device.composition);
     let reserved = to_samples(&device.reserved);
     rules::fits_capacity(&landed, &reserved, &send).map_err(|e| format!("Can't send: {e}"))?;
-
     let g = Graph::build(ctx);
-    let from = g.nearest_on(world_id, arr(&start)).ok_or("Your world has no spires")?;
-    let to = g.nearest_on(device.world_id, arr(&device.position)).ok_or("Your device's world has no spires")?;
-    let path = rules::route(&g.nodes, &g.links, from, to)
+    let route = storage_route(&g, world_id, start, &device)
         .ok_or("Can't send: no route to your storage device (no Active tunnel path between the worlds)")?;
-    let route: Vec<u32> = path.iter().map(|&i| g.spires[i].spire_id).collect();
-    let mut waypoints = vec![(world_id, start)];
-    waypoints.extend(path.iter().map(|&i| (g.spires[i].world_id, g.spires[i].sphere_position)));
-    waypoints.push((device.world_id, device.position));
 
-    // Commit: inventory loses it now, device reserves it, transfer and first step.
     let total_after = wave::total(&inv_after);
-    ctx.db.inventory().owner().update(Inventory { composition: to_wave(&inv_after), total_packets: total_after, ..inv });
+    ctx.db.inventory().owner().update(Inventory {
+        composition: to_wave(&inv_after),
+        total_packets: total_after,
+        reserved_packets: inv.reserved_packets.saturating_add(n),
+        ..inv
+    });
     let mut new_reserved = reserved;
     new_reserved.extend(send.iter().copied());
     let device_id = device.device_id;
     ctx.db.storage_device().device_id().update(StorageDevice { reserved: to_wave(&wave::normalize(&new_reserved)), ..device });
-    let t = launch(ctx, sender, TransferKind::Storage, Some(device_id), &send, route, waypoints);
+    start_stream(ctx, sender, TransferKind::Storage, Some(device_id), None, &send);
     log::info!(
-        "transfer: {} sent {} as transfer {} to device {device_id}, route {}, arrives in {} ms; inventory now {total_after}",
+        "stream: {} started sending {} to device {device_id} ({} transfers of up to {STREAM_PACKETS_PER_PULSE}), route now {}; inventory now {total_after}",
         name_of(ctx, sender),
         wave::describe(&send),
-        t.transfer_id,
-        route_label(ctx, &t.route),
-        eta_ms(ctx, &t)
+        n.div_ceil(STREAM_PACKETS_PER_PULSE),
+        route_label(ctx, &route.iter().map(|&i| g.spires[i].spire_id).collect::<Vec<_>>())
     );
     Ok(())
 }
 
-/// Sends the caller's inventory packets matching the tunnel of `spire_id` up to its sphere.
-/// The caller must be on that world, within `TRAVEL_RANGE` of the surface point under it.
-/// At the sphere `network_fee` takes what the tunnel needs; the rest comes back down to the
-/// caller's inventory.
+/// Starts a stream of the caller's inventory packets matching the tunnel of `spire_id` up to
+/// its sphere. The caller must be on that world, within `TRAVEL_RANGE` of the surface point
+/// under it. Each emitted transfer goes up, `network_fee` takes what the tunnel needs, and
+/// the rest comes back down to where the caller stood at emission.
 #[spacetimedb::reducer]
 pub fn charge_tunnel(ctx: &ReducerContext, spire_id: u32) -> Result<(), String> {
     let sender = ctx.sender();
+    if ctx.db.outbound_stream().owner().find(sender).is_some() {
+        return Err("You are already sending (cancel the stream first)".into());
+    }
     let (world_id, start) = player_world(ctx, sender)?;
     let s = ctx.db.spire().spire_id().find(spire_id).ok_or_else(|| format!("No spire {spire_id}"))?;
     if s.world_id != world_id {
@@ -363,18 +428,171 @@ pub fn charge_tunnel(ctx: &ReducerContext, spire_id: u32) -> Result<(), String> 
         reserved_packets: inv.reserved_packets.saturating_add(n),
         ..inv
     });
-    let waypoints = vec![(world_id, start), (world_id, s.sphere_position), (world_id, start)];
-    let tr = launch(ctx, sender, TransferKind::Charge, None, &send, vec![spire_id], waypoints);
+    start_stream(ctx, sender, TransferKind::Charge, None, Some(spire_id), &send);
     log::info!(
-        "charge: {} sent {} up to {} (charge {:.1}) as transfer {}, back in {} ms",
+        "stream: {} started charging {} (charge {:.1}) with {} ({} transfers of up to {STREAM_PACKETS_PER_PULSE})",
         name_of(ctx, sender),
-        wave::describe(&send),
         spire_label(ctx, spire_id),
         t.charge,
-        tr.transfer_id,
-        eta_ms(ctx, &tr)
+        wave::describe(&send),
+        n.div_ceil(STREAM_PACKETS_PER_PULSE)
     );
     Ok(())
+}
+
+/// Stops the caller's stream: what hasn't left returns to the inventory, and the device's
+/// reservation for it is released. Transfers already emitted complete.
+#[spacetimedb::reducer]
+pub fn cancel_stream(ctx: &ReducerContext) -> Result<(), String> {
+    let st = ctx.db.outbound_stream().owner().find(ctx.sender()).ok_or("You have no stream")?;
+    end_stream(ctx, st, "cancelled");
+    Ok(())
+}
+
+/// Route (node indices) from the node nearest `start` on `world_id` to the node nearest the device.
+fn storage_route(g: &Graph, world_id: u32, start: Vec3, device: &StorageDevice) -> Option<Vec<usize>> {
+    let from = g.nearest_on(world_id, arr(&start))?;
+    let to = g.nearest_on(device.world_id, arr(&device.position))?;
+    rules::route(&g.nodes, &g.links, from, to)
+}
+
+fn start_stream(ctx: &ReducerContext, owner: Identity, kind: TransferKind, device_id: Option<u64>, spire_id: Option<u32>, send: &[Sample]) {
+    ctx.db.outbound_stream().insert(OutboundStream {
+        owner,
+        kind,
+        device_id,
+        spire_id,
+        remaining: to_wave(send),
+        total_packets: wave::total(send),
+        transfers_emitted: 0,
+        created_at: ctx.timestamp,
+    });
+    if ctx.db.stream_pulse().count() == 0 {
+        schedule_pulse(ctx);
+    }
+}
+
+/// The next stream pulse at the next 2 s grid instant after now.
+fn schedule_pulse(ctx: &ReducerContext) {
+    let at = path::next_pulse(ms_of(ctx.timestamp) + 1, PULSE_SHORT_MS);
+    ctx.db.stream_pulse().insert(StreamPulse { scheduled_id: 0, scheduled_at: ScheduleAt::Time(ts_of(at)) });
+}
+
+/// Ends a stream: the remaining packets go back to the inventory (out of its reserved count),
+/// and a Storage stream's device reservation for them is released.
+fn end_stream(ctx: &ReducerContext, st: OutboundStream, reason: &str) {
+    let rest = to_samples(&st.remaining);
+    let n = wave::total(&rest);
+    if n > 0 {
+        if let Some(inv) = ctx.db.inventory().owner().find(st.owner) {
+            let mut merged = to_samples(&inv.composition);
+            merged.extend(rest.iter().copied());
+            let merged = wave::normalize(&merged);
+            ctx.db.inventory().owner().update(Inventory {
+                total_packets: wave::total(&merged),
+                composition: to_wave(&merged),
+                reserved_packets: inv.reserved_packets.saturating_sub(n),
+                ..inv
+            });
+        }
+        if st.kind == TransferKind::Storage {
+            if let Some(d) = st.device_id.and_then(|id| ctx.db.storage_device().device_id().find(id)) {
+                let reserved = shrink(&to_samples(&d.reserved), &rest);
+                ctx.db.storage_device().device_id().update(StorageDevice { reserved: to_wave(&reserved), ..d });
+            }
+        }
+    }
+    log::info!(
+        "stream: {} {reason} after {} transfers ({} of {} sent); {} returned to the inventory",
+        name_of(ctx, st.owner),
+        st.transfers_emitted,
+        st.total_packets - n,
+        st.total_packets,
+        if n == 0 { "nothing".to_string() } else { wave::describe(&rest) }
+    );
+    ctx.db.outbound_stream().owner().delete(st.owner);
+}
+
+/// Every 2 s pulse: each stream emits its next batch. Never fails because of one stream.
+#[spacetimedb::reducer]
+pub fn pulse_streams(ctx: &ReducerContext, _pulse: StreamPulse) {
+    if ctx.sender() != ctx.database_identity() {
+        log::warn!("pulse_streams: ignored call from {} (scheduler only)", ctx.sender());
+        return;
+    }
+    // The grid instant this pulse belongs to (the scheduler is never early).
+    let emit_ms = ms_of(ctx.timestamp) / PULSE_SHORT_MS * PULSE_SHORT_MS;
+    let mut streams: Vec<OutboundStream> = ctx.db.outbound_stream().iter().collect();
+    streams.sort_by_key(|s| s.created_at);
+    let g = if streams.iter().any(|s| s.kind == TransferKind::Storage) { Some(Graph::build(ctx)) } else { None };
+    for st in streams {
+        emit_from(ctx, st, g.as_ref(), emit_ms);
+    }
+    if ctx.db.outbound_stream().count() > 0 {
+        schedule_pulse(ctx);
+    }
+}
+
+fn emit_from(ctx: &ReducerContext, st: OutboundStream, g: Option<&Graph>, emit_ms: u64) {
+    let (world_id, pos) = match player_world(ctx, st.owner) {
+        Ok(x) => x,
+        Err(e) => return end_stream(ctx, st, &format!("stopped ({e})")),
+    };
+    let remaining = to_samples(&st.remaining);
+    let (route, waypoints) = match st.kind {
+        TransferKind::Storage => {
+            let Some(d) = st.device_id.and_then(|id| ctx.db.storage_device().device_id().find(id)) else {
+                return end_stream(ctx, st, "stopped (device not found)");
+            };
+            let Some(g) = g else { return };
+            let Some(p) = storage_route(g, world_id, pos, &d) else {
+                return end_stream(ctx, st, "stopped (no route to the device)");
+            };
+            let mut wp = vec![(world_id, pos)];
+            wp.extend(p.iter().map(|&i| (g.spires[i].world_id, g.spires[i].sphere_position)));
+            wp.push((d.world_id, d.position));
+            (p.iter().map(|&i| g.spires[i].spire_id).collect::<Vec<_>>(), wp)
+        }
+        TransferKind::Charge => {
+            let Some(s) = st.spire_id.and_then(|id| ctx.db.spire().spire_id().find(id)) else {
+                return end_stream(ctx, st, "stopped (spire not found)");
+            };
+            if s.world_id != world_id {
+                return end_stream(ctx, st, "stopped (left the tunnel's world)");
+            }
+            if ctx.db.tunnel().spire_id().find(s.spire_id).is_none_or(|t| t.charge >= rules::CHARGE_MAX) {
+                return end_stream(ctx, st, &format!("stopped ({:?} tunnel full)", s.direction));
+            }
+            (vec![s.spire_id], vec![(world_id, pos), (world_id, s.sphere_position), (world_id, pos)])
+        }
+    };
+    let (batch, rest) = path::stream_batch(&remaining, STREAM_PACKETS_PER_PULSE);
+    let n = wave::total(&batch);
+    if n == 0 {
+        return end_stream(ctx, st, "finished");
+    }
+    if st.kind == TransferKind::Storage {
+        // These packets left the player: the inventory's outbound reservation shrinks.
+        if let Some(inv) = ctx.db.inventory().owner().find(st.owner) {
+            ctx.db.inventory().owner().update(Inventory { reserved_packets: inv.reserved_packets.saturating_sub(n), ..inv });
+        }
+    }
+    let t = launch(ctx, st.owner, st.kind, st.device_id, &batch, route, waypoints, emit_ms);
+    let k = st.transfers_emitted + 1;
+    log::info!(
+        "stream: {} emitted transfer {} (#{k}, {}), route {}; {}",
+        name_of(ctx, st.owner),
+        t.transfer_id,
+        wave::describe(&batch),
+        route_label(ctx, &t.route),
+        plan_label(ctx, &t)
+    );
+    if rest.is_empty() {
+        let done = OutboundStream { remaining: Vec::new(), transfers_emitted: k, ..st };
+        end_stream(ctx, done, "finished");
+    } else {
+        ctx.db.outbound_stream().owner().update(OutboundStream { remaining: to_wave(&rest), transfers_emitted: k, ..st });
+    }
 }
 
 // ---- Steps ----------------------------------------------------------------------------
@@ -397,50 +615,89 @@ pub fn advance_network_transfer(ctx: &ReducerContext, step: NetworkTransferStep)
         return;
     }
     let Some(t) = ctx.db.network_transfer().transfer_id().find(step.transfer_id) else {
-        log::warn!("advance_network_transfer: transfer {} not found; skipped", step.transfer_id);
+        // Used up at a node while handled with its group, or delivered.
+        log::debug!("advance_network_transfer: transfer {} already gone; skipped", step.transfer_id);
         return;
     };
-    let i = t.next_waypoint as usize;
-    let n = t.waypoints.len();
-    if i == 0
-        || i >= n
-        || t.arrival_times.len() != n
-        || t.waypoint_worlds.len() != n
-        || t.route.len() + 2 != n
-    {
-        log::error!("advance_network_transfer: transfer {} is malformed (next {i}, {n} waypoints); deleted", t.transfer_id);
+    if !well_formed(&t) {
+        log::error!("advance_network_transfer: transfer {} is malformed; deleted", t.transfer_id);
         ctx.db.network_transfer().transfer_id().delete(t.transfer_id);
         return;
     }
-    let late_ms = (ctx.timestamp.to_micros_since_unix_epoch() - t.arrival_times[i].to_micros_since_unix_epoch()) / 1000;
-
-    if i < n - 1 {
-        // A sphere: the network fee, then on to the next waypoint.
-        let spire_id = t.route[i - 1];
-        let comp = to_samples(&t.composition);
-        let absorbed = absorb_at(ctx, spire_id, &comp, t.transfer_id, late_ms);
-        if !absorbed.is_empty() {
-            release_reservation(ctx, &t, &absorbed);
-        }
-        let remaining = rules::subtract(&comp, &absorbed).unwrap_or_default();
-        if remaining.is_empty() {
-            log::info!("transfer {}: used up at {}", t.transfer_id, spire_label(ctx, spire_id));
-            ctx.db.network_transfer().transfer_id().delete(t.transfer_id);
+    let i = t.next_waypoint as usize;
+    let n = t.waypoints.len();
+    // A step for an arrival already handled with its group is stale.
+    if let ScheduleAt::Time(at) = step.scheduled_at {
+        if at < t.arrival_times[i] {
             return;
         }
-        let next_at = t.arrival_times[i + 1];
-        ctx.db.network_transfer().transfer_id().update(NetworkTransfer {
-            composition: to_wave(&remaining),
-            next_waypoint: t.next_waypoint + 1,
-            ..t
-        });
-        schedule_step(ctx, step.transfer_id, next_at);
+    }
+
+    if i < n - 1 {
+        // A node: every transfer arriving at this node at this instant, in send order.
+        let spire_id = t.route[i - 1];
+        let at = t.arrival_times[i];
+        let mut group: Vec<NetworkTransfer> = ctx
+            .db
+            .network_transfer()
+            .iter()
+            .filter(|x| {
+                let j = x.next_waypoint as usize;
+                well_formed(x) && j + 1 < x.waypoints.len() && x.route[j - 1] == spire_id && x.arrival_times[j] == at
+            })
+            .collect();
+        group.sort_by_key(|x| x.transfer_id);
+        if group.len() > 1 {
+            log::info!(
+                "node {}: {} transfers arrive together ({}); fees in send order",
+                spire_label(ctx, spire_id),
+                group.len(),
+                group.iter().map(|x| x.transfer_id.to_string()).collect::<Vec<_>>().join(", ")
+            );
+        }
+        for x in group {
+            at_node(ctx, x);
+        }
     } else {
+        let late_ms = (ctx.timestamp.to_micros_since_unix_epoch() - t.arrival_times[i].to_micros_since_unix_epoch()) / 1000;
         match t.kind {
             TransferKind::Storage => deliver(ctx, t, late_ms),
             TransferKind::Charge => return_leftovers(ctx, t, late_ms),
         }
     }
+}
+
+fn well_formed(t: &NetworkTransfer) -> bool {
+    let i = t.next_waypoint as usize;
+    let n = t.waypoints.len();
+    i > 0 && i < n && t.arrival_times.len() == n && t.waypoint_worlds.len() == n && t.route.len() + 2 == n
+}
+
+/// A transfer reaching the node of its next waypoint: the network fee, then on to the next
+/// waypoint (or used up).
+fn at_node(ctx: &ReducerContext, t: NetworkTransfer) {
+    let i = t.next_waypoint as usize;
+    let spire_id = t.route[i - 1];
+    let late_ms = (ctx.timestamp.to_micros_since_unix_epoch() - t.arrival_times[i].to_micros_since_unix_epoch()) / 1000;
+    let comp = to_samples(&t.composition);
+    let absorbed = absorb_at(ctx, spire_id, &comp, t.transfer_id, late_ms);
+    if !absorbed.is_empty() {
+        release_reservation(ctx, &t, &absorbed);
+    }
+    let remaining = rules::subtract(&comp, &absorbed).unwrap_or_default();
+    if remaining.is_empty() {
+        log::info!("transfer {}: used up at {}", t.transfer_id, spire_label(ctx, spire_id));
+        ctx.db.network_transfer().transfer_id().delete(t.transfer_id);
+        return;
+    }
+    let next_at = t.arrival_times[i + 1];
+    let id = t.transfer_id;
+    ctx.db.network_transfer().transfer_id().update(NetworkTransfer {
+        composition: to_wave(&remaining),
+        next_waypoint: t.next_waypoint + 1,
+        ..t
+    });
+    schedule_step(ctx, id, next_at);
 }
 
 /// The network fee at one sphere: runs `network_fee` against its tunnel, updates the tunnel
