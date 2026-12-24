@@ -67,6 +67,14 @@ public sealed class SphereWalker
         return (remaining - stepAngle) * _radius;
     }
 
+    /// <summary>Jumps to <paramref name="position"/> (e.g. after travel to another world; same radius).</summary>
+    public void Teleport(Vector3 position)
+    {
+        _normal = Vector3.Normalize(position);
+        _heading = AnyTangent(_normal);
+        PickTarget();
+    }
+
     /// <summary>Walks directly away from the direction of <paramref name="point"/>.</summary>
     public void StepAway(Vector3 point, float speed, float dt)
     {

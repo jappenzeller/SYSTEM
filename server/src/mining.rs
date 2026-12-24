@@ -267,8 +267,13 @@ pub fn stop_mining(ctx: &ReducerContext) {
 
 /// Called from `client_disconnected`: ends the caller's session.
 pub fn on_disconnect(ctx: &ReducerContext, who: Identity) {
+    end_session_of(ctx, who, "miner disconnected");
+}
+
+/// Ends `who`'s session, if any, through `end_session` (disconnect, travel).
+pub fn end_session_of(ctx: &ReducerContext, who: Identity, reason: &str) {
     if let Some(s) = ctx.db.mining_session().miner().find(who) {
-        end_session(ctx, &s, "miner disconnected");
+        end_session(ctx, &s, reason);
     }
 }
 

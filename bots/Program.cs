@@ -50,6 +50,7 @@ var conn = DbConnection.Builder()
             .AddQuery(q => q.From.PacketFlight())
             .AddQuery(q => q.From.StorageDevice())
             .AddQuery(q => q.From.Transfer())
+            .AddQuery(q => q.From.NetworkTransfer())
             .Subscribe();
     })
     .OnConnectError(e => { Log($"Connection failed: {e.Message}"); running = false; exitCode = 1; })
@@ -134,7 +135,7 @@ while (running)
         {
             miner!.Update(walker, dt);
 
-            if (now - lastSend >= sendInterval)
+            if (now - lastSend >= sendInterval && !miner.HoldPosition)
             {
                 lastSend = now;
                 var p = walker.Position;

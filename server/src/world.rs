@@ -4,8 +4,9 @@
 //! (charge, status, link). Direction is an enum; class, color and the unit vector are
 //! derived in code and never stored.
 //!
-//! Only genesis exists. Neighbor worlds are created when a tunnel first activates
-//! (slice 5).
+//! Neighbor worlds are created when a cardinal tunnel first reaches full charge
+//! (`activate_tunnel`, slice 5): the world along its axis is seeded with `seed_world` and the
+//! two tunnels are linked both ways.
 //!
 //! Seeding: `seed_genesis` is idempotent (creates missing rows, never changes or
 //! deletes). SpacetimeDB 2.19 gives a reducer no way to recognize the database owner
@@ -15,6 +16,7 @@
 use spacetimedb::{ReducerContext, SpacetimeType, Table, Timestamp};
 
 use crate::consts::*;
+use crate::world_rules;
 use crate::{Vec3, WorldCoords};
 
 /// The 26 spire directions, in the order of `spec/00-overview.md` §1.4.
@@ -152,6 +154,16 @@ impl Direction {
         }
     }
 
+    /// The direction with these axis signs, if any.
+    pub fn from_signs(s: (i8, i8, i8)) -> Option<Direction> {
+        Direction::ALL.into_iter().find(|d| d.signs() == s)
+    }
+
+    /// The opposite direction (all signs negated).
+    pub fn opposite(self) -> Direction {
+        Direction::from_signs(world_rules::opposite(self.signs())).expect("every direction has an opposite")
+    }
+
     /// Unit vector: the axis, or the normalized sum of two or three axes.
     pub fn unit(self) -> Vec3 {
         let (x, y, z) = self.signs();
@@ -221,10 +233,22 @@ pub struct Tunnel {
 
 pub const GENESIS_NAME: &str = "Genesis";
 
-/// Idempotent: creates the genesis world if missing, then any missing spire and
-/// tunnel rows for its 26 directions. Never duplicates, changes or deletes a row.
+/// Display name of the world at `c`.
+pub fn world_name(c: WorldCoords) -> String {
+    if c == WorldCoords::GENESIS { GENESIS_NAME.to_string() } else { format!("World ({},{},{})", c.x, c.y, c.z) }
+}
+
+/// The idempotent seed path run from `init`, `client_connected` and `join`: seeds genesis,
+/// then activates any cardinal tunnel at 100 that isn't Active (opening its world).
 pub fn seed_genesis(ctx: &ReducerContext) {
-    let g = WorldCoords::GENESIS;
+    seed_world(ctx, WorldCoords::GENESIS);
+    activate_full_tunnels(ctx);
+}
+
+/// Idempotent, for any coords: creates the world if missing, then any missing spire and
+/// tunnel rows for its 26 directions, then its circuits (and the shared schedules). Never
+/// duplicates, changes or deletes a row. Returns the world id.
+pub fn seed_world(ctx: &ReducerContext, g: WorldCoords) -> u32 {
     let (mut new_worlds, mut new_spires, mut new_tunnels) = (0, 0, 0);
 
     let world_id = match ctx.db.world().by_coords().filter((g.x, g.y, g.z)).next() {
@@ -238,7 +262,7 @@ pub fn seed_genesis(ctx: &ReducerContext) {
                     x: g.x,
                     y: g.y,
                     z: g.z,
-                    name: GENESIS_NAME.to_string(),
+                    name: world_name(g),
                     created_at: ctx.timestamp,
                 })
                 .world_id
@@ -282,7 +306,69 @@ pub fn seed_genesis(ctx: &ReducerContext) {
 
     if new_worlds + new_spires + new_tunnels > 0 {
         log::info!(
-            "seed_genesis: created {new_worlds} world, {new_spires} spires, {new_tunnels} tunnels (world_id {world_id})"
+            "seed: created {new_worlds} world, {new_spires} spires, {new_tunnels} tunnels for {} (world_id {world_id})",
+            world_name(g)
         );
     }
+    world_id
+}
+
+/// Activates every cardinal tunnel at full charge that isn't Active yet (idempotent).
+pub fn activate_full_tunnels(ctx: &ReducerContext) {
+    let full: Vec<u32> = ctx
+        .db
+        .tunnel()
+        .iter()
+        .filter(|t| t.charge >= TUNNEL_CHARGE_MAX && t.status != TunnelStatus::Active)
+        .map(|t| t.spire_id)
+        .collect();
+    for spire_id in full {
+        activate_tunnel(ctx, spire_id);
+    }
+}
+
+/// If the tunnel of `spire_id` is a cardinal tunnel at full charge and not Active: makes it
+/// Active, creates the neighbor world along its axis if missing (`seed_world`), and links both
+/// ways (the opposite tunnel on the neighbor is set to charge 100, Active, linked back).
+/// Edge and vertex tunnels never activate in this slice. Returns the neighbor world id if it
+/// activated.
+pub fn activate_tunnel(ctx: &ReducerContext, spire_id: u32) -> Option<u32> {
+    let s = ctx.db.spire().spire_id().find(spire_id)?;
+    let t = ctx.db.tunnel().spire_id().find(spire_id)?;
+    if t.status == TunnelStatus::Active || t.charge < TUNNEL_CHARGE_MAX || !world_rules::is_cardinal(s.direction.signs()) {
+        return None;
+    }
+    let here = ctx.db.world().world_id().find(s.world_id)?;
+    let hc = here.coords();
+    let (x, y, z) = world_rules::neighbor_coords((hc.x, hc.y, hc.z), s.direction.signs());
+    let nc = WorldCoords { x, y, z };
+    let neighbor_id = seed_world(ctx, nc);
+    let back_dir = s.direction.opposite();
+    let Some(back) = ctx.db.spire().by_world_direction().filter((neighbor_id, back_dir)).next() else {
+        log::error!("activate: world {neighbor_id} has no {back_dir:?} spire");
+        return None;
+    };
+    ctx.db.tunnel().spire_id().update(Tunnel {
+        status: TunnelStatus::Active,
+        formed_at: Some(ctx.timestamp),
+        connected_world_id: Some(neighbor_id),
+        ..t
+    });
+    if let Some(bt) = ctx.db.tunnel().spire_id().find(back.spire_id) {
+        ctx.db.tunnel().spire_id().update(Tunnel {
+            charge: TUNNEL_CHARGE_MAX,
+            status: TunnelStatus::Active,
+            formed_at: Some(ctx.timestamp),
+            connected_world_id: Some(s.world_id),
+            ..bt
+        });
+    }
+    log::info!(
+        "activate: {:?}({spire_id}) on {} is Active, linked to {} ({back_dir:?}({}) linked back)",
+        s.direction,
+        world_name(hc),
+        world_name(nc),
+        back.spire_id
+    );
+    Some(neighbor_id)
 }

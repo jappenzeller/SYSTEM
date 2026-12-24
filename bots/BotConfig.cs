@@ -29,6 +29,14 @@ public sealed class BotConfig
     public bool TestFarStorage { get; set; } = false;
     /// <summary>Test only: right after the bot's storage device appears, call place_storage again (must fail).</summary>
     public bool TestPlaceTwice { get; set; } = false;
+    /// <summary>
+    /// Test only: place storage on the home world first (if none), try two travels that must fail
+    /// (from too far, through a non-Active tunnel), walk to the nearest Active tunnel, travel, then
+    /// mine on the new world and send to the home device across worlds.
+    /// </summary>
+    public bool TestTravel { get; set; } = false;
+    /// <summary>Test only: place the storage device under this cardinal spire (e.g. Forward) instead of where the bot stands.</summary>
+    public string StorageNear { get; set; } = "";
 
     public string ResolvedCrystalColor => CrystalColor.Length > 0 ? CrystalColor : BotName switch
     {

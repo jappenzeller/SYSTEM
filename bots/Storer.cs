@@ -5,41 +5,47 @@ using SpacetimeDB.Types;
 namespace SystemBots;
 
 /// <summary>
-/// Slice 4 bot behavior, used by <see cref="Miner"/> when the inventory is full: places the
-/// bot's storage device where it stands if it has none, sends the whole landed inventory
-/// to it, then lets the miner go back to mining. With TestFarStorage the bot first walks
-/// to another cardinal spire's area so the route crosses several spheres. Logs placement,
-/// each send with its route, each sphere step's tunnel charge, and each delivery.
+/// The store step of the bot loop, used by <see cref="Miner"/> when the inventory is full.
+/// Slice 4: places the bot's storage device if it has none and sends the whole landed
+/// inventory to it. Slice 5: if the device has no room for it (1000 per color), walks to the
+/// nearest non-full tunnel of the bot's color on its current world and calls charge_tunnel;
+/// the tunnel's fee takes what it needs and the rest comes back. Logs placement, sends with
+/// their routes (worlds included), the fee at each sphere, deliveries and returns.
 /// </summary>
 public sealed class Storer
 {
     /// <summary>TestFarStorage: the bot sends once it is this close to the point under the far spire.</summary>
     const float FarArrive = 15f;
-    /// <summary>After a failed send, wait this long before trying again.</summary>
+    /// <summary>After a failed send or charge, wait this long before trying again.</summary>
     const double RetryAfter = 30.0;
+    const uint DeviceCapacity = 1000;
 
     readonly DbConnection _conn;
     readonly Identity _me;
     readonly BotConfig _config;
     readonly Action<string> _log;
+    readonly float _crystal;
 
     bool _placePending;
     bool _placedTwice;
     bool _sendPending;
+    bool _chargePending;
     double _retryAt;
     Vector3? _farTarget;
     string _farName = "";
-    readonly Dictionary<ulong, Transfer> _mine = new();
+    uint? _chargeTarget;
+    bool _noTunnelLogged;
 
     static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
     static double Now => Clock.Elapsed.TotalSeconds;
 
-    public Storer(DbConnection conn, Identity me, BotConfig config, Action<string> log)
+    public Storer(DbConnection conn, Identity me, BotConfig config, Action<string> log, float crystal)
     {
         _conn = conn;
         _me = me;
         _config = config;
         _log = log;
+        _crystal = crystal;
 
         conn.Reducers.OnPlaceStorage += ctx =>
         {
@@ -57,10 +63,21 @@ public sealed class Storer
                 _retryAt = Now + RetryAfter;
             }
         };
+        conn.Reducers.OnChargeTunnel += (ctx, spireId) =>
+        {
+            if (ctx.Event.CallerIdentity != _me) return;
+            if (ctx.Event.Status is Status.Failed(var r))
+            {
+                _chargePending = false;
+                _chargeTarget = null;
+                _log($"charge_tunnel({SpireName(spireId)}) failed: {r}. Retrying in {RetryAfter:F0} s.");
+                _retryAt = Now + RetryAfter;
+            }
+        };
         conn.Db.StorageDevice.OnInsert += (_, d) =>
         {
             if (d.Owner != _me) return;
-            _log($"Storage device {d.DeviceId} placed at ({d.Position.X:F1}, {d.Position.Y:F1}, {d.Position.Z:F1}), nearest spire {SpireName(NearestSpire(Pos(d.Position)))}.");
+            _log($"Storage device {d.DeviceId} placed on world {d.WorldId} at ({d.Position.X:F1}, {d.Position.Y:F1}, {d.Position.Z:F1}).");
             if (_config.TestPlaceTwice && !_placedTwice)
             {
                 _placedTwice = true;
@@ -73,44 +90,57 @@ public sealed class Storer
             if (n.Owner != _me) return;
             _log($"Device {n.DeviceId}: holds {Total(n.Composition)} ({Frequencies.Describe(n.Composition)}), reserved {Total(n.Reserved)}.");
         };
-        conn.Db.Transfer.OnInsert += (_, t) =>
+        conn.Db.NetworkTransfer.OnInsert += (_, t) =>
         {
             if (t.Owner != _me) return;
-            _mine[t.TransferId] = t;
             var eta = (t.ArrivalTimes[^1].MicrosecondsSinceUnixEpoch - t.ArrivalTimes[0].MicrosecondsSinceUnixEpoch) / 1e6;
-            _log($"Transfer {t.TransferId} sent: {Frequencies.Describe(t.Composition)}, route {RouteText(t.Route)}, {t.Waypoints.Count} waypoints, delivery in {eta:F1} s.");
+            var worlds = string.Join(",", t.WaypointWorlds);
+            _log($"{t.Kind} transfer {t.TransferId}: {Frequencies.Describe(t.Composition)}, route {RouteText(t.Route)}, waypoint worlds [{worlds}], done in {eta:F1} s.");
         };
-        conn.Db.Transfer.OnUpdate += (_, o, n) =>
+        conn.Db.NetworkTransfer.OnUpdate += (_, o, n) =>
         {
             if (n.Owner != _me) return;
-            _mine[n.TransferId] = n;
-            // Waypoint o.NextWaypoint (a sphere) was just reached.
             var i = (int)o.NextWaypoint;
             var spireId = o.Route[i - 1];
             var planned = DateTimeOffset.FromUnixTimeMilliseconds(o.ArrivalTimes[i].MicrosecondsSinceUnixEpoch / 1000);
             var lateMs = (DateTimeOffset.UtcNow - planned).TotalMilliseconds;
-            _log($"Transfer {n.TransferId} reached {SpireName(spireId)} (planned {planned:HH:mm:ss.fff} UTC, seen {lateMs:F0} ms later); tunnel {TunnelText(spireId)}.");
+            var before = Total(o.Composition);
+            var after = Total(n.Composition);
+            _log($"Transfer {n.TransferId} reached {SpireName(spireId)} (seen {lateMs:F0} ms after plan): fee {before - after}, carries {after}; tunnel {TunnelText(spireId)}.");
         };
-        conn.Db.Transfer.OnDelete += (_, t) =>
+        conn.Db.NetworkTransfer.OnDelete += (_, t) =>
         {
             if (t.Owner != _me) return;
-            _mine.Remove(t.TransferId);
-            _log($"Transfer {t.TransferId} delivered: {Frequencies.Describe(t.Composition)}. Route tunnels now: {string.Join(", ", t.Route.Select(id => $"{SpireName(id)} {TunnelText(id)}"))}.");
+            if (t.Kind == TransferKind.Charge)
+            {
+                _chargePending = false;
+                _chargeTarget = null;
+            }
+            _log($"Transfer {t.TransferId} ended carrying {Frequencies.Describe(t.Composition)}. Route tunnels now: {string.Join(", ", t.Route.Select(id => $"{SpireName(id)} {TunnelText(id)}"))}.");
         };
+        conn.Db.Tunnel.OnUpdate += (_, o, n) =>
+        {
+            if (o.Status != TunnelStatus.Active && n.Status == TunnelStatus.Active)
+                _log($"Activation seen: {SpireName(n.SpireId)} is Active, linked to world {n.ConnectedWorldId}.");
+        };
+        conn.Db.World.OnInsert += (_, w) => _log($"World created: {BotWorld.Name(w)} (id {w.WorldId}).");
     }
 
     /// <summary>
-    /// Call when the inventory is full. Returns true while storing is in progress (the miner
-    /// should not mine), false when there is nothing to do here.
+    /// Call when the inventory is full. Returns true while storing or charging is in progress
+    /// (the miner should not mine), false when there is nothing to do here.
     /// </summary>
     public bool Update(SphereWalker walker, float dt, Inventory inv)
     {
-        if (inv.ReservedPackets > 0) return true; // let the flights land first
+        if (_chargePending) return true;               // packets are up at the tunnel
+        if (inv.ReservedPackets > 0) return true;      // let flights (or a charge return) land first
         if (inv.TotalPackets == 0) return false;
+        if (_sendPending || Now < _retryAt) return true;
 
         var device = _conn.Db.StorageDevice.Owner.Find(_me);
         if (device is null)
         {
+            if (_config.StorageNear.Length > 0 && StepToNamedSpire(walker, dt, _config.StorageNear)) return true;
             if (!_placePending)
             {
                 _placePending = true;
@@ -120,20 +150,27 @@ public sealed class Storer
             return true;
         }
 
-        if (_sendPending || Now < _retryAt) return true;
+        if (HasRoom(device, inv)) return Send(walker, dt, device, inv);
+        return Charge(walker, dt, inv);
+    }
 
+    bool HasRoom(StorageDevice d, Inventory inv) => inv.Composition.All(s =>
+        Count(d.Composition, s.Frequency) + Count(d.Reserved, s.Frequency) + s.Count <= DeviceCapacity);
+
+    bool Send(SphereWalker walker, float dt, StorageDevice device, Inventory inv)
+    {
         if (_config.TestFarStorage)
         {
             if (_farTarget is null)
             {
-                var home = NearestSpire(Pos(device.Position));
-                var far = _conn.Db.Spire.Iter()
-                    .Where(s => s.SpireId != home && IsCardinal(s.Direction))
-                    .OrderBy(s => Vector3.Distance(Pos(s.SpherePosition), Pos(device.Position)))
+                var home = NearestSpire(BotWorld.Pos(device.Position), device.WorldId);
+                var far = _conn.Db.Spire.WorldId.Filter(device.WorldId)
+                    .Where(s => s.SpireId != home && BotWorld.IsCardinal(s.Direction))
+                    .OrderBy(s => Vector3.Distance(BotWorld.Pos(s.SpherePosition), BotWorld.Pos(device.Position)))
                     .FirstOrDefault();
                 if (far is not null)
                 {
-                    _farTarget = Vector3.Normalize(Pos(far.SpherePosition)) * 301f;
+                    _farTarget = BotWorld.Anchor(far);
                     _farName = $"{far.Direction}({far.SpireId})";
                     _log($"TestFarStorage: walking to the {_farName} area before sending, {Vector3.Distance(walker.Position, _farTarget.Value):F0} away.");
                 }
@@ -144,23 +181,72 @@ public sealed class Storer
                 return true;
             }
         }
-
         _sendPending = true;
-        _log($"Sending the whole inventory to device {device.DeviceId}: {Frequencies.Describe(inv.Composition)}.");
+        _log($"Sending the whole inventory to device {device.DeviceId} (world {device.WorldId}): {Frequencies.Describe(inv.Composition)}.");
         _conn.Reducers.SendToStorage(inv.Composition);
         _farTarget = null;
         return true;
     }
 
-    static bool IsCardinal(Direction d) => d is Direction.North or Direction.South or Direction.East
-        or Direction.West or Direction.Forward or Direction.Back;
+    bool Charge(SphereWalker walker, float dt, Inventory inv)
+    {
+        var world = BotWorld.Current(_conn, _me);
+        if (world is null) return true;
+        Spire? target = _chargeTarget is uint id ? _conn.Db.Spire.SpireId.Find(id) : null;
+        if (target is null || !NotFullOfMyColor(target))
+        {
+            target = _conn.Db.Spire.WorldId.Filter(world.WorldId)
+                .Where(NotFullOfMyColor)
+                .OrderBy(s => Vector3.Distance(walker.Position, BotWorld.Anchor(s)))
+                .FirstOrDefault();
+            if (target is null)
+            {
+                if (!_noTunnelLogged) _log($"Device full and no non-full {Frequencies.Name(_crystal)} tunnel on {BotWorld.Name(world)}; idling.");
+                _noTunnelLogged = true;
+                return true;
+            }
+            _noTunnelLogged = false;
+            _chargeTarget = target.SpireId;
+            _log($"Device full; walking to {SpireName(target.SpireId)} (tunnel {TunnelText(target.SpireId)}) to charge it, {Vector3.Distance(walker.Position, BotWorld.Anchor(target)):F0} away.");
+        }
+        var anchor = BotWorld.Anchor(target);
+        if (Vector3.Distance(walker.Position, anchor) > BotWorld.UseRange)
+        {
+            walker.StepToward(anchor, _config.WalkSpeed, dt);
+            return true;
+        }
+        _chargePending = true;
+        _log($"Calling charge_tunnel({SpireName(target.SpireId)}) with {Frequencies.Describe(inv.Composition)}; tunnel {TunnelText(target.SpireId)}.");
+        _conn.Reducers.ChargeTunnel(target.SpireId);
+        return true;
+    }
 
-    uint NearestSpire(Vector3 p) => _conn.Db.Spire.Iter()
-        .OrderBy(s => Vector3.Distance(Pos(s.SpherePosition), p))
+    bool NotFullOfMyColor(Spire s)
+    {
+        var f = BotWorld.TunnelFrequency(s.Direction);
+        if (f is null || !Frequencies.SameMode(f.Value, _crystal)) return false;
+        return _conn.Db.Tunnel.SpireId.Find(s.SpireId) is Tunnel t && t.Charge < 100f;
+    }
+
+    /// <summary>Walks to the point under the named spire of the current world. True while walking.</summary>
+    bool StepToNamedSpire(SphereWalker walker, float dt, string direction)
+    {
+        var world = BotWorld.Current(_conn, _me);
+        if (world is null || !Enum.TryParse<Direction>(direction, out var d)) return false;
+        var s = _conn.Db.Spire.WorldId.Filter(world.WorldId).FirstOrDefault(x => x.Direction == d);
+        if (s is null) return false;
+        var anchor = BotWorld.Anchor(s);
+        if (Vector3.Distance(walker.Position, anchor) <= FarArrive) return false;
+        walker.StepToward(anchor, _config.WalkSpeed, dt);
+        return true;
+    }
+
+    uint NearestSpire(Vector3 p, uint worldId) => _conn.Db.Spire.WorldId.Filter(worldId)
+        .OrderBy(s => Vector3.Distance(BotWorld.Pos(s.SpherePosition), p))
         .Select(s => s.SpireId)
         .FirstOrDefault();
 
-    string SpireName(uint id) => _conn.Db.Spire.SpireId.Find(id) is Spire s ? $"{s.Direction}({id})" : $"?({id})";
+    string SpireName(uint id) => _conn.Db.Spire.SpireId.Find(id) is Spire s ? $"{s.Direction}({id})@w{s.WorldId}" : $"?({id})";
 
     string RouteText(List<uint> route) => string.Join(" → ", route.Select(SpireName));
 
@@ -168,5 +254,5 @@ public sealed class Storer
 
     static uint Total(List<WaveSample> c) => (uint)c.Sum(w => (long)w.Count);
 
-    static Vector3 Pos(Vec3 v) => new(v.X, v.Y, v.Z);
+    static uint Count(List<WaveSample> c, float f) => (uint)c.Where(w => Frequencies.SameMode(w.Frequency, f)).Sum(w => (long)w.Count);
 }
