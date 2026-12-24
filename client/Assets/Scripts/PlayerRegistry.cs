@@ -21,6 +21,13 @@ namespace SystemClient
 
         public int OnlineCount { get; private set; }
 
+        /// <summary>The local player's controller, once the local capsule exists.</summary>
+        public LocalPlayerController LocalController { get; private set; }
+
+        /// <summary>The capsule of an online player, or null.</summary>
+        public Transform CapsuleOf(Identity identity) =>
+            views.TryGetValue(identity, out var go) && go.activeSelf ? go.transform : null;
+
         /// <summary>The local player's row, or null if the local identity has not joined.</summary>
         public Player LocalRow =>
             bootstrap.Connection != null && bootstrap.LocalIdentity is Identity me
@@ -67,6 +74,7 @@ namespace SystemClient
                 {
                     var controller = go.AddComponent<LocalPlayerController>();
                     controller.Init(bootstrap.Connection, position, rotation);
+                    LocalController = controller;
                     if (cameraFollow != null) cameraFollow.Target = go.transform;
                 }
                 else

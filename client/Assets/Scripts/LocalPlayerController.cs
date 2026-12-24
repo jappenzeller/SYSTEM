@@ -26,6 +26,12 @@ namespace SystemClient
         float lastSendTime = float.NegativeInfinity;
         float lockRequestedAt = float.NegativeInfinity;
 
+        /// <summary>
+        /// False while a panel needs the mouse (e.g. the crystal panel): the cursor is released
+        /// and clicks don't lock it.
+        /// </summary>
+        public bool CursorLockAllowed { get; set; } = true;
+
         public void Init(DbConnection conn, Vector3 startPosition, Quaternion startRotation)
         {
             connection = conn;
@@ -100,6 +106,16 @@ namespace SystemClient
             {
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
+            }
+
+            if (!CursorLockAllowed)
+            {
+                if (Cursor.lockState != CursorLockMode.None)
+                {
+                    Cursor.lockState = CursorLockMode.None;
+                    Cursor.visible = true;
+                }
+                return;
             }
 
             if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)

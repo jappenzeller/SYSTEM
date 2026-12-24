@@ -84,6 +84,10 @@ namespace SystemClient
                         .AddQuery(q => q.From.Tunnel())
                         .AddQuery(q => q.From.Circuit())
                         .AddQuery(q => q.From.Source())
+                        .AddQuery(q => q.From.Crystal())
+                        .AddQuery(q => q.From.Inventory())
+                        .AddQuery(q => q.From.MiningSession())
+                        .AddQuery(q => q.From.PacketFlight())
                         .Subscribe();
                 })
                 .OnConnectError(e =>

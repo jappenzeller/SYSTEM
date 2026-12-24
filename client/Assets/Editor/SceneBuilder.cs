@@ -46,6 +46,7 @@ namespace SystemClient.Editor
             var circuitPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(CircuitPrefabPath)
                 ?? throw new System.InvalidOperationException($"Missing {CircuitPrefabPath}");
             var discMat = GetOrCreateShaderMaterial("WavePacketDisc", DiscShaderName);
+            var beamMat = GetOrCreateShaderMaterial("MiningBeam", "Universal Render Pipeline/Unlit");
             var localMat = GetOrCreateMaterial("LocalPlayer", new Color(0.95f, 0.65f, 0.15f));
             var remoteMat = GetOrCreateMaterial("RemotePlayer", new Color(0.2f, 0.6f, 0.95f));
             var volumeProfile = GetVolumeProfile();
@@ -120,6 +121,19 @@ namespace SystemClient.Editor
             Set(sources, "bootstrap", bootstrap);
             Set(sources, "sourcePrefab", sourcePrefab);
             Set(sources, "discMaterial", discMat);
+
+            // Mining: beams for every session, discs for every packet flight.
+            var beamsGo = new GameObject("Mining Beams");
+            var beams = beamsGo.AddComponent<MiningBeams>();
+            Set(beams, "bootstrap", bootstrap);
+            Set(beams, "registry", registry);
+            Set(beams, "beamMaterial", beamMat);
+
+            var flightsGo = new GameObject("Flights");
+            var flights = flightsGo.AddComponent<FlightRegistry>();
+            Set(flights, "bootstrap", bootstrap);
+            Set(flights, "registry", registry);
+            Set(flights, "discMaterial", discMat);
 
             BuildUi(bootstrap, registry);
 
@@ -223,6 +237,148 @@ namespace SystemClient.Editor
             Set(join, "nameField", field);
             Set(join, "joinButton", buttonGo.GetComponent<Button>());
             Set(join, "errorText", error);
+
+            BuildCrystalPanel(res, font, canvasGo, bootstrap, registry);
+            BuildMiningUi(res, font, canvasGo, bootstrap, registry);
+        }
+
+        static readonly (string Name, float Frequency)[] BaseColors =
+        {
+            ("Red", FrequencyInfo.Red), ("Yellow", FrequencyInfo.Yellow), ("Green", FrequencyInfo.Green),
+            ("Cyan", FrequencyInfo.Cyan), ("Blue", FrequencyInfo.Blue), ("Magenta", FrequencyInfo.Magenta),
+        };
+
+        /// <summary>Centered panel with six color buttons (CrystalPanel).</summary>
+        static void BuildCrystalPanel(DefaultControls.Resources res, Font font, GameObject canvasGo,
+            Bootstrap bootstrap, PlayerRegistry registry)
+        {
+            var panelGo = DefaultControls.CreatePanel(res);
+            panelGo.name = "Crystal Panel";
+            panelGo.transform.SetParent(canvasGo.transform, false);
+            var prt = panelGo.GetComponent<RectTransform>();
+            prt.anchorMin = prt.anchorMax = prt.pivot = new Vector2(0.5f, 0.5f);
+            prt.sizeDelta = new Vector2(760f, 300f);
+            panelGo.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.75f);
+
+            var title = MakeText(res, font, panelGo.transform, "Title", "Choose your starting crystal", 28,
+                new Vector2(0f, 100f), new Vector2(700f, 50f));
+            title.alignment = TextAnchor.MiddleCenter;
+            var hint = MakeText(res, font, panelGo.transform, "Hint", "You can mine packets of your crystal's color.", 20,
+                new Vector2(0f, 60f), new Vector2(700f, 36f));
+            hint.alignment = TextAnchor.MiddleCenter;
+
+            var buttons = new Button[6];
+            for (int i = 0; i < 6; i++)
+            {
+                var b = DefaultControls.CreateButton(res);
+                b.name = $"{BaseColors[i].Name} Button";
+                b.transform.SetParent(panelGo.transform, false);
+                Place(b, new Vector2(-300f + i * 120f, -10f), new Vector2(110f, 70f));
+                var color = FrequencyInfo.HueColor(BaseColors[i].Frequency);
+                b.GetComponent<Image>().color = color;
+                var text = b.GetComponentInChildren<Text>(true);
+                text.font = font;
+                text.fontSize = 20;
+                text.text = BaseColors[i].Name;
+                text.color = color.grayscale > 0.5f ? Color.black : Color.white;
+                buttons[i] = b.GetComponent<Button>();
+            }
+
+            var error = MakeText(res, font, panelGo.transform, "Error", "", 20,
+                new Vector2(0f, -95f), new Vector2(700f, 50f));
+            error.alignment = TextAnchor.MiddleCenter;
+            error.color = new Color(1f, 0.45f, 0.4f);
+
+            var panel = canvasGo.AddComponent<CrystalPanel>();
+            Set(panel, "bootstrap", bootstrap);
+            Set(panel, "registry", registry);
+            Set(panel, "panelRoot", panelGo);
+            SetArray(panel, "colorButtons", buttons);
+            Set(panel, "errorText", error);
+        }
+
+        /// <summary>Mining message (bottom center) and inventory HUD (top right).</summary>
+        static void BuildMiningUi(DefaultControls.Resources res, Font font, GameObject canvasGo,
+            Bootstrap bootstrap, PlayerRegistry registry)
+        {
+            var message = MakeText(res, font, canvasGo.transform, "Mining Message", "", 26,
+                Vector2.zero, new Vector2(1200f, 50f));
+            var mrt = message.GetComponent<RectTransform>();
+            mrt.anchorMin = mrt.anchorMax = mrt.pivot = new Vector2(0.5f, 0f);
+            mrt.anchoredPosition = new Vector2(0f, 120f);
+            message.alignment = TextAnchor.MiddleCenter;
+            message.color = new Color(1f, 0.9f, 0.5f);
+            var hint = MakeText(res, font, canvasGo.transform, "Mining Hint", "E: mine the nearest matching source / stop", 20,
+                Vector2.zero, new Vector2(1200f, 36f));
+            var hrt = hint.GetComponent<RectTransform>();
+            hrt.anchorMin = hrt.anchorMax = hrt.pivot = new Vector2(0.5f, 0f);
+            hrt.anchoredPosition = new Vector2(0f, 24f);
+            hint.alignment = TextAnchor.MiddleCenter;
+            hint.color = new Color(1f, 1f, 1f, 0.7f);
+
+            var mining = canvasGo.AddComponent<MiningController>();
+            Set(mining, "bootstrap", bootstrap);
+            Set(mining, "registry", registry);
+            Set(mining, "messageText", message);
+
+            var hudGo = DefaultControls.CreatePanel(res);
+            hudGo.name = "Inventory HUD";
+            hudGo.transform.SetParent(canvasGo.transform, false);
+            var hrt2 = hudGo.GetComponent<RectTransform>();
+            hrt2.anchorMin = hrt2.anchorMax = hrt2.pivot = new Vector2(1f, 1f);
+            hrt2.anchoredPosition = new Vector2(-16f, -12f);
+            hrt2.sizeDelta = new Vector2(360f, 0f);
+            hudGo.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.55f);
+            var vlg = hudGo.AddComponent<VerticalLayoutGroup>();
+            vlg.padding = new RectOffset(14, 14, 10, 10);
+            vlg.spacing = 6f;
+            vlg.childControlWidth = vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true;
+            vlg.childForceExpandHeight = false;
+            hudGo.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            var header = HudText(res, font, hudGo.transform, "Header", "Crystal: none", 24);
+            var rowsGo = new GameObject("Rows", typeof(RectTransform));
+            rowsGo.transform.SetParent(hudGo.transform, false);
+            var rvlg = rowsGo.AddComponent<VerticalLayoutGroup>();
+            rvlg.spacing = 4f;
+            rvlg.childControlWidth = rvlg.childControlHeight = true;
+            rvlg.childForceExpandWidth = true;
+            rvlg.childForceExpandHeight = false;
+            var total = HudText(res, font, hudGo.transform, "Total", "0 / 300", 24);
+
+            var hud = canvasGo.AddComponent<InventoryHud>();
+            Set(hud, "bootstrap", bootstrap);
+            Set(hud, "panelRoot", hudGo);
+            Set(hud, "headerText", header);
+            Set(hud, "totalText", total);
+            Set(hud, "rowsParent", rowsGo.GetComponent<RectTransform>());
+            Set(hud, "font", font);
+        }
+
+        static Text HudText(DefaultControls.Resources res, Font font, Transform parent, string name, string text, int size)
+        {
+            var go = DefaultControls.CreateText(res);
+            go.name = name;
+            go.transform.SetParent(parent, false);
+            var t = go.GetComponent<Text>();
+            t.font = font;
+            t.fontSize = size;
+            t.color = Color.white;
+            t.text = text;
+            go.AddComponent<LayoutElement>().preferredHeight = size + 8f;
+            return t;
+        }
+
+        /// <summary>Assigns a private [SerializeField] array of references.</summary>
+        static void SetArray(Object target, string field, Object[] values)
+        {
+            var so = new SerializedObject(target);
+            var prop = so.FindProperty(field);
+            if (prop == null || !prop.isArray) throw new System.InvalidOperationException($"{target.GetType().Name} has no array '{field}'");
+            prop.arraySize = values.Length;
+            for (int i = 0; i < values.Length; i++) prop.GetArrayElementAtIndex(i).objectReferenceValue = values[i];
+            so.ApplyModifiedPropertiesWithoutUndo();
         }
 
         static Text MakeText(DefaultControls.Resources res, Font font, Transform parent, string name, string text,
