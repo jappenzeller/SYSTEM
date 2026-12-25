@@ -7,6 +7,7 @@ Started 2026-12-25. Owner: Jim. Living document: update it when a milestone clos
 - **Persistent world.** On open choices, lean toward keeping data. Schema changes follow the 2.19 migration rule (add columns only at the end with a constant default; otherwise new tables).
 - **The living world is designed early.** The tech is proven (SpacetimeDB 2.19, Unity 6.7, WebGL, MCP). With agentic development the cost of features has dropped; the scarce resource is design, so the world's flows get worked out before more features.
 - **Vertical slices,** server → bot → client, each designed first (options, then a settled design in `design/`), then integrator prompts in `.claude/prompts/`, reports in `.claude/reports/`.
+- **Limits plus trade (Jim, 2026-12-25).** No player can do everything efficiently. Restrict through limits and cooldowns (e.g. several crystals allowed, but a long cooldown to switch), not hard bans; trade covers the gaps.
 - **No dates.** Sequence matters more than calendar.
 - **WebGL check** only for shaders, packages/SDK, Unity version, or platform-specific code.
 
@@ -44,17 +45,27 @@ Rebuild of the whole stack on SpacetimeDB 2.19 / Unity 6.7:
 
 **Exit:** a bot survives a machine sleep and resumes; a full test run creates no new player rows.
 
-### M1 Living world (design-heavy)
+### M1 Living world, including network shape (design-heavy)
 
-Goal: energy keeps flowing in a world with players and one QAI, with no manual help.
+Goal: energy keeps flowing in a world with players and one QAI, with no manual help, and the network itself grows and shrinks with that flow. Network shape is part of the living world (Jim, 2026-12-25): decay, growth and new tunnel types are where energy goes, so they're designed together with the sources and sinks.
 
-- Design the flows end to end: where energy comes from (sources, emission), where it goes (charging, network fee, future decay), and what keeps storage from filling and stalling (storage as a sender, consumption, travel to worlds with unfilled tunnels).
-- Bot behavior to match: QAI's loop as the resident, and test spawns that exercise the same rules.
-- Answer: what does a world look like after a week with no players? It should be alive, not frozen.
+Designed as one whole, built in two parts with the cloud deploy (M2) between them:
 
-**Exit:** in the test environment, QAI plus 4 test spawns run 24 h unattended; no device stays full for more than an agreed time; at least one new world opens without help.
+- **M1a:** flow fixes (close the storage-fills-up stall) and tunnel decay as a sink.
+- **M1b** (after M2): edge and vertex tunnels, color mixing, white tunnels, growth and contraction. These become the first slices that migrate live data.
 
-### M2 Cloud test deployment (part of option 3)
+Scope:
+
+- **Flows:** where energy comes from (sources, emission), where it goes (charging, network fee, decay, new worlds), and what keeps storage from filling and stalling (storage as a sender, consumption, travel to worlds with unfilled tunnels).
+- **Network shape:** edge and vertex tunnels and their slots (open: slot coordinates; assumed current coords + direction signs); color mixing and white (vertex) tunnels; tunnel decay, growth and contraction (redo the 2025-12 world-growth doc against the new architecture), with Genesis as the anchor.
+- **Behavior:** QAI's routine as the resident, and test spawns that exercise the same rules.
+- The question to answer: what does the world look like after a week with no players? It should be alive, not frozen, and not collapsed to Genesis.
+
+**Exit M1a:** in the test environment, QAI plus 4 test spawns run 24 h unattended; no device stays full for more than an agreed time; neglected tunnels decay.
+
+**Exit M1b:** new worlds open and neglected ones shrink without help; the lattice can grow in all 26 directions; mixing works end to end.
+
+### M2 Cloud test deployment (part of option 3; between M1a and M1b)
 
 - Publish the module to a SpacetimeDB cloud test database; host the WebGL build; bots (QAI plus spawns) run against it.
 - Migration discipline from here on: every schema change carries live data.
@@ -66,7 +77,7 @@ Goal: energy keeps flowing in a world with players and one QAI, with no manual h
 
 - Host simulator over the SpacetimeDB-free rule modules (`wave`, `mining_rules`, `transfer_rules`, `world_rules`, `packet_path`) to run long stretches fast and sweep constants.
 - Compare against telemetry from the cloud test world.
-- Open items: dissipation drains secondary colors first (off-color crystals starve); pace (a 5-hop trip about 4.5 min); network fee rate and the network going free when tunnels are full; sending under a charging tunnel loses the whole send; white tunnels; tunnel decay.
+- Open items (plus everything M1 adds, e.g. decay and mixing rates): dissipation drains secondary colors first (off-color crystals starve); pace (a 5-hop trip about 4.5 min); network fee rate and the network going free when tunnels are full; sending under a charging tunnel loses the whole send; white tunnels; tunnel decay.
 
 **Exit:** a written analysis with chosen constants and the reasons; the simulator kept in step with the server rules.
 
@@ -78,21 +89,13 @@ Goal: energy keeps flowing in a world with players and one QAI, with no manual h
 
 **Exit:** a player can find QAI in the world, talk to it, and see it act.
 
-### M5 Network shape
-
-- Edge and vertex tunnels and their slots (open: slot coordinates; assumed current coords + direction signs).
-- Color mixing; white (vertex) tunnels.
-- Tunnel decay, growth and contraction: redo the 2025-12 world-growth doc (fuel cells, amplifiers, stabilizers, isolation, collapse) against the new architecture and the M3 numbers.
-
-**Exit:** the lattice can grow in all 26 directions and shrink under neglect, with Genesis as the anchor.
-
-### M6 Economy
+### M5 Economy
 
 - Storage as a sender; transport contracts (players physically carrying goods through tunnels, cheaper than the network fee); trade.
 
 **Exit:** a player can earn by carrying another player's goods.
 
-### M7 Quantum gameplay
+### M6 Quantum gameplay
 
 - Rework the Bloch sphere minigame doc onto the wave sample model (frequency, amplitude, phase, count); decide where puzzles sit (mining, charging, crafting).
 
@@ -113,5 +116,8 @@ Goal: energy keeps flowing in a world with players and one QAI, with no manual h
 
 Settled designs live in `design/`. Running decisions and status: project doc `claude/handoff-2026-12-20.md`.
 
-- 2026-12-25: order is M0 → M1 → M2 → M3 → M4 → M5 → M6 → M7, with visuals and platform alongside (option 1 with the deploy part of option 3).
+- 2026-12-25: order is M0 → M1a → M2 → M1b → M3 → M4 → M5 → M6, with visuals and platform alongside (option 1 with the deploy part of option 3).
+- 2026-12-25: network shape (edge/vertex tunnels, mixing, decay, growth) merged into M1 living world (Jim); M1 split around the deploy (option b). Purpose of the plan (Jim): an overall direction so the work doesn't drift, not a schedule.
+- 2026-12-25 (M1 direction, Jim): tunnels decay; a fully collapsed tunnel kills the branch beyond it; players with holdings on collapsed worlds get a refund with a penalty. Metric: QAI alone keeps the core (Genesis) links alive. Construction is part of the game (build storage devices, miners, upgrade components). Network fee is universal (no color matching): free for a one-node trip, charged for more nodes, higher across worlds.
+- 2026-12-25 (Jim): the fee is not burned; it charges the node's tunnel. Every node takes a small fee, the first one too (lower rate), more for more nodes and world crossings. Fee charge only **maintains** (offsets decay); growth to new worlds still needs direct charging. Color harmonics set efficiency (fee packets maintain a tunnel better the closer their color is to the tunnel's). Construction comes after M3.
 - 2026-12-25: QAI is a single resident AI; other bots are test-only spawns; production starts with QAI alone.

@@ -44,6 +44,35 @@ public sealed class BotConfig
     /// <summary>Test only: this many seconds after the bot's first stream starts, call cancel_stream (0 = never).</summary>
     public float TestCancelAfter { get; set; } = 0f;
 
+    /// <summary>
+    /// Account kind as the bot believes it (bot_account is private, so the bot can't read it):
+    /// TestSpawn (default) or Qai. A TestSpawn doesn't run its loop in Production. The server
+    /// enforces the real kind anyway.
+    /// </summary>
+    public string BotKind { get; set; } = "TestSpawn";
+
+    public bool IsTestSpawn => !string.Equals(BotKind, "Qai", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The test-only flags that are set; refused outside the Local and Test environments.</summary>
+    public List<string> TestFlags
+    {
+        get
+        {
+            var set = new List<string>();
+            if (TestDoubleJoin) set.Add("TestDoubleJoin");
+            if (TestWalkAway) set.Add("TestWalkAway");
+            if (TestCrystalChecks) set.Add("TestCrystalChecks");
+            if (TestFarStorage) set.Add("TestFarStorage");
+            if (TestPlaceTwice) set.Add("TestPlaceTwice");
+            if (TestTravel) set.Add("TestTravel");
+            if (TestChargeFirst) set.Add("TestChargeFirst");
+            if (TestCancelAfter > 0) set.Add("TestCancelAfter");
+            if (StorageNear.Length > 0) set.Add("StorageNear");
+            if (StoreNow) set.Add("StoreNow");
+            return set;
+        }
+    }
+
     public string ResolvedCrystalColor => CrystalColor.Length > 0 ? CrystalColor : BotName switch
     {
         "Bot2" => "Red",

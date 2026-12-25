@@ -315,6 +315,7 @@ fn plan_label(ctx: &ReducerContext, t: &NetworkTransfer) -> String {
 /// Places the caller's storage device at their position on their world. Once per player.
 #[spacetimedb::reducer]
 pub fn place_storage(ctx: &ReducerContext) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
     let sender = ctx.sender();
     let (world_id, position) = player_world(ctx, sender)?;
     if ctx.db.storage_device().owner().find(sender).is_some() {
@@ -346,6 +347,7 @@ pub fn place_storage(ctx: &ReducerContext) -> Result<(), String> {
 /// device reserves room for all of them. See the module doc.
 #[spacetimedb::reducer]
 pub fn send_to_storage(ctx: &ReducerContext, composition: Vec<WaveSample>) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
     let sender = ctx.sender();
     let send = wave::normalize(&to_samples(&composition));
     let n = wave::total(&send);
@@ -394,6 +396,7 @@ pub fn send_to_storage(ctx: &ReducerContext, composition: Vec<WaveSample>) -> Re
 /// the rest comes back down to where the caller stood at emission.
 #[spacetimedb::reducer]
 pub fn charge_tunnel(ctx: &ReducerContext, spire_id: u32) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
     let sender = ctx.sender();
     if ctx.db.outbound_stream().owner().find(sender).is_some() {
         return Err("You are already sending (cancel the stream first)".into());

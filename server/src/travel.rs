@@ -15,6 +15,7 @@ use crate::{player, Player, Quat, Vec3};
 /// (`world_rules::arrival_pose`). Their mining session ends; the inventory travels with them.
 #[spacetimedb::reducer]
 pub fn travel(ctx: &ReducerContext, spire_id: u32) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
     let sender = ctx.sender();
     let (world_id, pos) = player_world(ctx, sender)?;
     let s = ctx.db.spire().spire_id().find(spire_id).ok_or_else(|| format!("No spire {spire_id}"))?;

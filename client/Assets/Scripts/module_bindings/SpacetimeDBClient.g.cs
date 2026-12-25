@@ -35,6 +35,7 @@ namespace SpacetimeDB.Types
             AddTable(OutboundStream = new(conn));
             AddTable(PacketFlight = new(conn));
             AddTable(Player = new(conn));
+            AddTable(ServerConfig = new(conn));
             AddTable(Source = new(conn));
             AddTable(Spire = new(conn));
             AddTable(StorageDevice = new(conn));
@@ -545,6 +546,7 @@ namespace SpacetimeDB.Types
             new QueryBuilder().From.OutboundStream().ToSql(),
             new QueryBuilder().From.PacketFlight().ToSql(),
             new QueryBuilder().From.Player().ToSql(),
+            new QueryBuilder().From.ServerConfig().ToSql(),
             new QueryBuilder().From.Source().ToSql(),
             new QueryBuilder().From.Spire().ToSql(),
             new QueryBuilder().From.StorageDevice().ToSql(),
@@ -565,6 +567,7 @@ namespace SpacetimeDB.Types
         public global::SpacetimeDB.Table<OutboundStream, OutboundStreamCols, OutboundStreamIxCols> OutboundStream() => new("outbound_stream", new OutboundStreamCols("outbound_stream"), new OutboundStreamIxCols("outbound_stream"));
         public global::SpacetimeDB.Table<PacketFlight, PacketFlightCols, PacketFlightIxCols> PacketFlight() => new("packet_flight", new PacketFlightCols("packet_flight"), new PacketFlightIxCols("packet_flight"));
         public global::SpacetimeDB.Table<Player, PlayerCols, PlayerIxCols> Player() => new("player", new PlayerCols("player"), new PlayerIxCols("player"));
+        public global::SpacetimeDB.Table<ServerConfig, ServerConfigCols, ServerConfigIxCols> ServerConfig() => new("server_config", new ServerConfigCols("server_config"), new ServerConfigIxCols("server_config"));
         public global::SpacetimeDB.Table<Source, SourceCols, SourceIxCols> Source() => new("source", new SourceCols("source"), new SourceIxCols("source"));
         public global::SpacetimeDB.Table<Spire, SpireCols, SpireIxCols> Spire() => new("spire", new SpireCols("spire"), new SpireIxCols("spire"));
         public global::SpacetimeDB.Table<StorageDevice, StorageDeviceCols, StorageDeviceIxCols> StorageDevice() => new("storage_device", new StorageDeviceCols("storage_device"), new StorageDeviceIxCols("storage_device"));
@@ -657,11 +660,14 @@ namespace SpacetimeDB.Types
                 Reducer.ChooseStartingCrystal args => Reducers.InvokeChooseStartingCrystal(eventContext, args),
                 Reducer.Join args => Reducers.InvokeJoin(eventContext, args),
                 Reducer.PlaceStorage args => Reducers.InvokePlaceStorage(eventContext, args),
+                Reducer.RegisterBot args => Reducers.InvokeRegisterBot(eventContext, args),
                 Reducer.SendToStorage args => Reducers.InvokeSendToStorage(eventContext, args),
+                Reducer.SetEnvironment args => Reducers.InvokeSetEnvironment(eventContext, args),
                 Reducer.SetName args => Reducers.InvokeSetName(eventContext, args),
                 Reducer.StartMining args => Reducers.InvokeStartMining(eventContext, args),
                 Reducer.StopMining args => Reducers.InvokeStopMining(eventContext, args),
                 Reducer.Travel args => Reducers.InvokeTravel(eventContext, args),
+                Reducer.UnregisterBot args => Reducers.InvokeUnregisterBot(eventContext, args),
                 Reducer.UpdatePosition args => Reducers.InvokeUpdatePosition(eventContext, args),
                 _ => throw new ArgumentOutOfRangeException("Reducer", $"Unknown reducer {reducer}")
             };

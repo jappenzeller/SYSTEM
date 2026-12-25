@@ -80,6 +80,7 @@ namespace SystemClient
                             LastError = $"Subscription error: {e.Message}";
                             Debug.LogError(LastError);
                         })
+                        .AddQuery(q => q.From.ServerConfig())
                         .AddQuery(q => q.From.Player())
                         .AddQuery(q => q.From.World())
                         .AddQuery(q => q.From.Spire())

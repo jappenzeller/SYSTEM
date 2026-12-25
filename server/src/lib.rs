@@ -4,7 +4,8 @@
 //! rules in `mining_rules`). Slice 4: storage devices, transfers, routing and tunnel
 //! charging (see `transfers`; pure rules in `transfer_rules`). Slice 5: the network fee,
 //! direct tunnel charging, tunnel activation and new worlds (`world`), travel (`travel`) and
-//! cross-world transfers (pure rules in `world_rules`).
+//! cross-world transfers (pure rules in `world_rules`). M0: admins, the environment flag
+//! and bot accounts (`admin`; pure rule in `account_rules`).
 //!
 //! The SpacetimeDB identity is the account. A `player` row is keyed by identity,
 //! is created only by the `join` reducer, and is never deleted: offline players
@@ -37,6 +38,8 @@ pub mod consts {
 
 use consts::*;
 
+pub mod account_rules;
+pub mod admin;
 pub mod geom;
 pub mod mining;
 pub mod mining_rules;
@@ -89,9 +92,11 @@ pub struct Player {
     pub last_seen: Timestamp,
 }
 
-/// Runs once, when the database is first created: seeds genesis.
+/// Runs once, when the database is first created: makes the caller (the owner) an admin
+/// and seeds genesis.
 #[spacetimedb::reducer(init)]
 pub fn init(ctx: &ReducerContext) {
+    admin::add_init_admin(ctx);
     world::seed_genesis(ctx);
 }
 
@@ -124,6 +129,7 @@ pub fn client_disconnected(ctx: &ReducerContext) {
 /// Creates the caller's player row. The only way a row is created.
 #[spacetimedb::reducer]
 pub fn join(ctx: &ReducerContext, name: String) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
     world::seed_genesis(ctx);
     let sender = ctx.sender();
     if ctx.db.player().identity().find(sender).is_some() {
@@ -151,6 +157,7 @@ pub fn join(ctx: &ReducerContext, name: String) -> Result<(), String> {
 /// Renames the caller. Requires an existing row (see `join`).
 #[spacetimedb::reducer]
 pub fn set_name(ctx: &ReducerContext, name: String) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
     let sender = ctx.sender();
     let name = validate_name(ctx, sender, &name)?;
     let existing = ctx
@@ -185,6 +192,7 @@ fn validate_name(ctx: &ReducerContext, sender: Identity, name: &str) -> Result<S
 
 #[spacetimedb::reducer]
 pub fn update_position(ctx: &ReducerContext, position: Vec3, rotation: Quat) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
     let existing = ctx
         .db
         .player()

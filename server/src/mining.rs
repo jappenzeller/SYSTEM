@@ -199,6 +199,7 @@ pub fn delete_source(ctx: &ReducerContext, source_id: u64, reason: &str) {
 /// Also creates the caller's empty inventory if missing.
 #[spacetimedb::reducer]
 pub fn choose_starting_crystal(ctx: &ReducerContext, frequency: f32) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
     let sender = ctx.sender();
     if ctx.db.player().identity().find(sender).is_none() {
         return Err("No player row for this identity (join first)".into());
@@ -226,6 +227,7 @@ pub fn choose_starting_crystal(ctx: &ReducerContext, frequency: f32) -> Result<(
 /// Starts mining `source_id`. Ends the caller's current session first.
 #[spacetimedb::reducer]
 pub fn start_mining(ctx: &ReducerContext, source_id: u64) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
     let sender = ctx.sender();
     let p = ctx.db.player().identity().find(sender).ok_or("No player row for this identity")?;
     let crystals = crystal_frequencies(ctx, sender);
