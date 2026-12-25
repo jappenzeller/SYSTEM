@@ -29,6 +29,9 @@ namespace SystemClient.Editor
         const string CircuitPrefabPath = "Assets/Legacy/Prefabs/WorldCircuit.prefab";
         const string GlowShaderName = "SYSTEM/GlowAdditive";
         const string GlowSettingsPath = "Assets/Settings/GlowSettings.asset";
+        const string SkyShaderName = "SYSTEM/LatticeSky";
+        const string SkySettingsPath = "Assets/Settings/SkySettings.asset";
+        const string EnvironmentReflectionPath = "Assets/Settings/EnvironmentReflection.cubemap";
 
         [MenuItem("SYSTEM/Build World Scene")]
         public static void BuildWorldScene()
@@ -57,10 +60,29 @@ namespace SystemClient.Editor
             var localMat = GetOrCreateMaterial("LocalPlayer", new Color(0.95f, 0.65f, 0.15f));
             var remoteMat = GetOrCreateMaterial("RemotePlayer", new Color(0.2f, 0.6f, 0.95f));
             var volumeProfile = GetVolumeProfile();
+            // Visuals pass 2: the lattice sky replaces the default skybox.
+            var skyMat = GetOrCreateShaderMaterial("LatticeSky", SkyShaderName);
+            var sky = GetSkySettings();
+            GetEnvironmentReflection(sky);
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             // Load again after NewScene: a just-created asset can be unloaded by it.
             glow = GetGlowSettings();
+            sky = GetSkySettings();
+            var reflection = GetEnvironmentReflection(sky);
+
+            // Lighting: the dark sky must not darken lit objects (players, devices, circuits), so
+            // ambient is a fixed trilight matching the old default sky's ambient probe, and
+            // reflections come from a small fixed cubemap of the same colors (not from the sky).
+            RenderSettings.skybox = skyMat;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = sky.ambientSkyColor.gamma; // fields are sRGB
+            RenderSettings.ambientEquatorColor = sky.ambientEquatorColor.gamma;
+            RenderSettings.ambientGroundColor = sky.ambientGroundColor.gamma;
+            RenderSettings.ambientIntensity = 1f;
+            RenderSettings.defaultReflectionMode = UnityEngine.Rendering.DefaultReflectionMode.Custom;
+            RenderSettings.customReflectionTexture = reflection;
+            RenderSettings.reflectionIntensity = 1f;
 
             // World sphere: radius-1 legacy mesh; WorldView scales it to the world radius
             // and picks the WorldSphereEnergy material (or the plain fallback).
@@ -92,6 +114,8 @@ namespace SystemClient.Editor
             var camera = cameraGo.AddComponent<Camera>();
             camera.nearClipPlane = 0.3f;
             camera.farClipPlane = 3000f;
+            camera.clearFlags = CameraClearFlags.Skybox;
+            camera.backgroundColor = sky.baseColor; // unused with Skybox clear; matches the sky
             cameraGo.AddComponent<AudioListener>();
             cameraGo.AddComponent<UniversalAdditionalCameraData>().renderPostProcessing = true; // bloom
             cameraGo.transform.position = new Vector3(0f, 400f, -160f);
@@ -174,6 +198,14 @@ namespace SystemClient.Editor
             Set(transfers, "trailMaterial", trailMat);
             Set(transfers, "settings", glow);
             Set(transfers, "spires", spires);
+
+            // Sky: feeds the LatticeSky skybox with the lattice entries (visuals pass 2).
+            var skyGo = new GameObject("Sky");
+            var skyView = skyGo.AddComponent<LatticeSkyView>();
+            Set(skyView, "bootstrap", bootstrap);
+            Set(skyView, "currentWorld", currentWorld);
+            Set(skyView, "settings", sky);
+            Set(skyView, "skyMaterial", skyMat);
 
             BuildUi(bootstrap, registry, currentWorld);
 
@@ -539,6 +571,39 @@ namespace SystemClient.Editor
             settings = ScriptableObject.CreateInstance<GlowSettings>();
             AssetDatabase.CreateAsset(settings, GlowSettingsPath);
             return settings;
+        }
+
+        static SkySettings GetSkySettings()
+        {
+            var settings = AssetDatabase.LoadAssetAtPath<SkySettings>(SkySettingsPath);
+            if (settings != null) return settings;
+            settings = ScriptableObject.CreateInstance<SkySettings>();
+            AssetDatabase.CreateAsset(settings, SkySettingsPath);
+            return settings;
+        }
+
+        /// <summary>A small fixed reflection cubemap in the ambient colors (+Y sky, -Y ground, sides
+        /// equator, linear half floats), rewritten from SkySettings on every build.</summary>
+        static Cubemap GetEnvironmentReflection(SkySettings sky)
+        {
+            const int size = 16;
+            var cube = AssetDatabase.LoadAssetAtPath<Cubemap>(EnvironmentReflectionPath);
+            bool create = cube == null;
+            if (create) cube = new Cubemap(size, TextureFormat.RGBAHalf, false);
+            var pixels = new Color[size * size];
+            foreach (CubemapFace face in new[] { CubemapFace.PositiveX, CubemapFace.NegativeX,
+                         CubemapFace.PositiveY, CubemapFace.NegativeY, CubemapFace.PositiveZ, CubemapFace.NegativeZ })
+            {
+                var c = face == CubemapFace.PositiveY ? sky.ambientSkyColor
+                    : face == CubemapFace.NegativeY ? sky.ambientGroundColor : sky.ambientEquatorColor;
+                c.a = 1f;
+                for (int i = 0; i < pixels.Length; i++) pixels[i] = c;
+                cube.SetPixels(pixels, face);
+            }
+            cube.Apply(false);
+            if (create) AssetDatabase.CreateAsset(cube, EnvironmentReflectionPath);
+            else EditorUtility.SetDirty(cube);
+            return cube;
         }
 
         static VolumeProfile GetVolumeProfile()

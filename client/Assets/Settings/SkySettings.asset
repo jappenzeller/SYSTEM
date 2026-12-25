@@ -1,0 +1,37 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c9491b78c3ce2ab41a036a05dfd870d5, type: 3}
+  m_Name: SkySettings
+  m_EditorClassIdentifier: System.Client::SystemClient.SkySettings
+  maxLatticeDistance: 3
+  maxEntries: 64
+  geometryMaxDistance: 0
+  baseColor: {r: 0.006, g: 0.008, b: 0.02, a: 1}
+  cubemapIntensity: 1
+  starDensity: 140
+  starProbability: 0.03
+  starBrightness: 0.35
+  starSize: 0.1
+  ringWidth: 0.035
+  ringMinPixels: 1.2
+  discOcclusion: 1
+  linkedIntensity: 3
+  linkedGlowIntensity: 0.3
+  linkedGlowFalloff: 3
+  unlinkedColor: {r: 0.7, g: 0.75, b: 0.85, a: 1}
+  unlinkedIntensity: 0.35
+  potentialDashIntensity: 0.22
+  potentialArcIntensity: 0.6
+  dashCount: 24
+  ambientSkyColor: {r: 0.139, g: 0.218, b: 0.376, a: 1}
+  ambientEquatorColor: {r: 0.195, g: 0.246, b: 0.329, a: 1}
+  ambientGroundColor: {r: 0.151, g: 0.136, b: 0.121, a: 1}
