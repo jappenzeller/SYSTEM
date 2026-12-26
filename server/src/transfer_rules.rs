@@ -305,6 +305,76 @@ pub fn direct_charge(composition: &[Sample], tunnel_freq: Option<f32>, active: b
     Fee { absorbed: wave::normalize(&absorbed), remaining: wave::normalize(&remaining), new_charge }
 }
 
+// ---- Send only what's needed (M1a final) ----------------------------------------------
+
+/// Worst case for one batch of `b` packets passing nodes with these fee `rates`: each node
+/// takes ⌈n × rate⌉ (the stochastic rounding's upper bound). Returns what is left.
+pub fn batch_survivors(b: u32, rates: &[f32]) -> u32 {
+    let mut n = b;
+    for &r in rates {
+        if n == 0 {
+            break;
+        }
+        let quota = ((n as f32 * r.max(0.0)) - 1e-4).ceil().max(0.0) as u32;
+        n -= quota.min(n);
+    }
+    n
+}
+
+/// The smallest total that still delivers `need` packets after fees, sent in batches of up to
+/// `batch` (a stream's per-pulse size) through nodes with these `rates`, each batch losing
+/// the worst case (`batch_survivors`). No fee nodes: `need` itself. `None` if no total up to
+/// four times the need (plus slack) is enough (rates near 1).
+pub fn send_with_margin(need: u32, rates: &[f32], batch: u32) -> Option<u32> {
+    if need == 0 || rates.iter().all(|&r| r <= 0.0) {
+        return Some(need);
+    }
+    let batch = batch.max(1);
+    let limit = need.saturating_mul(4).saturating_add(rates.len() as u32 * 4 + 16);
+    let mut total = need;
+    while total <= limit {
+        let (full, rest) = (total / batch, total % batch);
+        let delivered = full * batch_survivors(batch, rates) + batch_survivors(rest, rates);
+        if delivered >= need {
+            return Some(total);
+        }
+        total += 1;
+    }
+    None
+}
+
+/// What a charge send should carry from `have`: the packets the tunnel would take
+/// (`direct_charge`: growth its own color only, an Active link any non-complement, best
+/// efficiency first, up to its deficit), plus a margin for the fees at `fee_rates` (the
+/// nodes the batches pass before the target), taken from the same eligible packets, best
+/// first, capped by what `have` holds. Empty when the tunnel takes nothing from `have`.
+pub fn charge_send(have: &[Sample], tunnel_freq: Option<f32>, active: bool, charge: f32, w3: f32, fee_rates: &[f32], batch: u32) -> Vec<Sample> {
+    let Some(tf) = tunnel_freq else { return Vec::new() };
+    let need = wave::total(&direct_charge(have, Some(tf), active, charge, w3).absorbed);
+    if need == 0 {
+        return Vec::new();
+    }
+    let mut eligible: Vec<(f32, Sample)> = wave::normalize(have)
+        .into_iter()
+        .filter(|s| s.count > 0)
+        .map(|s| (if active { wave::efficiency(s.frequency, Some(tf), w3) } else if wave::same_mode(s.frequency, tf) { 1.0 } else { 0.0 }, s))
+        .filter(|(e, _)| *e > 0.0)
+        .collect();
+    eligible.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let available: u32 = eligible.iter().map(|(_, s)| s.count).sum();
+    let mut left = send_with_margin(need, fee_rates, batch).unwrap_or(available).min(available);
+    let mut out = Vec::new();
+    for (_, s) in eligible {
+        if left == 0 {
+            break;
+        }
+        let take = s.count.min(left);
+        out.push(Sample { count: take, ..s });
+        left -= take;
+    }
+    wave::normalize(&out)
+}
+
 // ---- Compositions and capacity --------------------------------------------------------
 
 /// Packets of the same mode as `f` in `samples`.
@@ -350,6 +420,63 @@ mod tests {
     use crate::wave::{FREQ_BLUE, FREQ_CYAN, FREQ_GREEN, FREQ_MAGENTA, FREQ_RED, FREQ_YELLOW};
 
     const R: f32 = 310.0;
+
+    #[test]
+    fn margin_without_fee_nodes_is_the_need() {
+        assert_eq!(send_with_margin(500, &[], 50), Some(500));
+        assert_eq!(send_with_margin(500, &[0.0, 0.0], 50), Some(500));
+        assert_eq!(send_with_margin(0, &[0.02], 50), Some(0));
+    }
+
+    #[test]
+    fn margin_covers_worst_case_fees() {
+        // One node at 0.01: a batch of 50 loses ⌈0.5⌉ = 1, so 49 per 50.
+        assert_eq!(batch_survivors(50, &[0.01]), 49);
+        // Two nodes (0.01, then 0.02): 50 → 49 → 48.
+        assert_eq!(batch_survivors(50, &[0.01, 0.02]), 48);
+        let t = send_with_margin(500, &[0.01, 0.02], 50).unwrap();
+        let delivered = |t: u32| (t / 50) * batch_survivors(50, &[0.01, 0.02]) + batch_survivors(t % 50, &[0.01, 0.02]);
+        assert!(delivered(t) >= 500);
+        assert!(delivered(t - 1) < 500, "smallest total: {t}");
+        assert!(t > 500 && t < 530, "about 4 % more: {t}");
+        // Impossible rates give None.
+        assert_eq!(send_with_margin(10, &[1.0], 50), None);
+    }
+
+    #[test]
+    fn charge_send_growth_takes_own_color_with_margin() {
+        // Growth from 0 needs 500 Green; two fee nodes before the target.
+        let have = [s(FREQ_GREEN, 1000), s(FREQ_RED, 300)];
+        let send = charge_send(&have, Some(FREQ_GREEN), false, 0.0, 0.0, &[0.01, 0.02], 50);
+        assert_eq!(send.len(), 1);
+        assert!(wave::same_mode(send[0].frequency, FREQ_GREEN));
+        assert_eq!(send[0].count, send_with_margin(500, &[0.01, 0.02], 50).unwrap());
+        // No fee nodes: exactly the deficit (99 → 100 needs 5).
+        let send = charge_send(&have, Some(FREQ_GREEN), false, 99.0, 0.0, &[], 50);
+        assert_eq!(wave::total(&send), 5);
+        // Capped by what the source holds.
+        let send = charge_send(&[s(FREQ_GREEN, 200)], Some(FREQ_GREEN), false, 0.0, 0.0, &[0.02], 50);
+        assert_eq!(wave::total(&send), 200);
+        // Wrong color for growth: nothing.
+        assert!(charge_send(&[s(FREQ_RED, 300)], Some(FREQ_GREEN), false, 0.0, 0.0, &[], 50).is_empty());
+    }
+
+    #[test]
+    fn charge_send_maintenance_best_first_no_complements() {
+        // Active Green link at 90: deficit 10 points. Yellow (0.75) and Magenta (complement).
+        let have = [s(FREQ_YELLOW, 200), s(FREQ_MAGENTA, 200), s(FREQ_GREEN, 20)];
+        let send = charge_send(&have, Some(FREQ_GREEN), true, 90.0, 0.0, &[], 50);
+        assert!(send.iter().all(|x| !wave::same_mode(x.frequency, FREQ_MAGENTA)));
+        let green: u32 = send.iter().filter(|x| wave::same_mode(x.frequency, FREQ_GREEN)).map(|x| x.count).sum();
+        assert_eq!(green, 20, "best efficiency first");
+        // 20 Green = 4 points; 6 more at 0.75 = 40 Yellow.
+        assert_eq!(wave::total(&send), 60);
+        // Full or white: nothing.
+        assert!(charge_send(&have, Some(FREQ_GREEN), true, 100.0, 0.0, &[], 50).is_empty());
+        assert!(charge_send(&have, None, true, 50.0, 0.0, &[], 50).is_empty());
+        // Complement-only: nothing.
+        assert!(charge_send(&[s(FREQ_MAGENTA, 100)], Some(FREQ_GREEN), true, 50.0, 0.0, &[], 50).is_empty());
+    }
 
     fn s(f: f32, c: u32) -> Sample {
         Sample { frequency: f, amplitude: 1.0, phase: 0.0, count: c }
@@ -419,7 +546,7 @@ mod tests {
         let sp = spheres();
         let (n, s_) = (idx((0, 1, 0)), idx((0, -1, 0)));
         let p = shortest_path(&sp, n, s_).unwrap();
-        // North → edge → cardinal on the equator → edge → South: 5 spheres.
+        // +G → edge → cardinal on the equator → edge → −G: 5 spheres.
         assert_eq!(p.len(), 5, "{:?}", p.iter().map(|&i| LATTICE[i]).collect::<Vec<_>>());
         assert_eq!(p[0], n);
         assert_eq!(*p.last().unwrap(), s_);
@@ -437,8 +564,8 @@ mod tests {
     }
 
     fn two_worlds() -> (Vec<Node>, usize, usize) {
-        // World 1 and world 2, each with all 26 spheres; world 1's North (+Y) is linked to
-        // world 2's South (-Y).
+        // World 1 and world 2, each with all 26 spheres; world 1's +G (+Y) is linked to
+        // world 2's −G (-Y).
         let sp = spheres();
         let mut nodes: Vec<Node> = sp.iter().map(|&p| Node { world: 1, pos: p }).collect();
         nodes.extend(sp.iter().map(|&p| Node { world: 2, pos: p }));
@@ -451,7 +578,7 @@ mod tests {
     fn cross_world_path_uses_the_link() {
         let (nodes, north1, south2) = two_worlds();
         let links = [(north1, south2)];
-        // From world 1's East to world 2's NorthEast... via North(1) → South(2).
+        // From world 1's +R to world 2's +R+G... via +G(1) → −G(2).
         let east1 = idx((1, 0, 0));
         let east2 = 26 + idx((1, 0, 0));
         let p = route(&nodes, &links, east1, east2).unwrap();
@@ -461,7 +588,7 @@ mod tests {
         assert_eq!(cross, 1);
         let at = p.iter().position(|&i| i == north1).unwrap();
         assert_eq!(p[at + 1], south2);
-        // East(1) → NorthEast(1) → North(1) ⇒ South(2) → SouthEast(2) → East(2).
+        // +R(1) → +R+G(1) → +G(1) ⇒ −G(2) → +R−G(2) → +R(2).
         assert_eq!(p.len(), 6);
         // Same world still uses the plain graph.
         let n = idx((0, 1, 0));
@@ -485,7 +612,7 @@ mod tests {
                 }
             }
         }
-        // The standard cases: neighbor, North → East through the edge, North → South.
+        // The standard cases: neighbor, +G → +R through the edge, +G → −G.
         let (n, ne, e, s_) = (idx((0, 1, 0)), idx((1, 1, 0)), idx((1, 0, 0)), idx((0, -1, 0)));
         assert_eq!(route(&nodes, &[], n, ne), Some(vec![n, ne]));
         assert_eq!(route(&nodes, &[], n, e), Some(vec![n, ne, e]));

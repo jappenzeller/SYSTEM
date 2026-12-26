@@ -20,35 +20,36 @@ use crate::world_rules;
 use crate::{Vec3, WorldCoords};
 
 /// The 26 spire directions, in the order of `spec/00-overview.md` §1.4.
-/// Names: Y North(+)/South(-), X East(+)/West(-), Z Forward(+)/Back(-), compounds in Y, X, Z order.
+/// Names by axis color (X = R, Y = G, Z = B): `PlusG` is +Y, `MinusR` is −X, and compounds
+/// list their axes in R, G, B order (`PlusRMinusGPlusB`). `label()` gives the signed form (`+R−G+B`).
 #[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
-    North,
-    South,
-    East,
-    West,
-    Forward,
-    Back,
-    NorthEast,
-    NorthWest,
-    SouthEast,
-    SouthWest,
-    NorthForward,
-    NorthBack,
-    SouthForward,
-    SouthBack,
-    EastForward,
-    EastBack,
-    WestForward,
-    WestBack,
-    NorthEastForward,
-    NorthEastBack,
-    NorthWestForward,
-    NorthWestBack,
-    SouthEastForward,
-    SouthEastBack,
-    SouthWestForward,
-    SouthWestBack,
+    PlusG,
+    MinusG,
+    PlusR,
+    MinusR,
+    PlusB,
+    MinusB,
+    PlusRPlusG,
+    MinusRPlusG,
+    PlusRMinusG,
+    MinusRMinusG,
+    PlusGPlusB,
+    PlusGMinusB,
+    MinusGPlusB,
+    MinusGMinusB,
+    PlusRPlusB,
+    PlusRMinusB,
+    MinusRPlusB,
+    MinusRMinusB,
+    PlusRPlusGPlusB,
+    PlusRPlusGMinusB,
+    MinusRPlusGPlusB,
+    MinusRPlusGMinusB,
+    PlusRMinusGPlusB,
+    PlusRMinusGMinusB,
+    MinusRMinusGPlusB,
+    MinusRMinusGMinusB,
 }
 
 /// Cardinal: cube face centre. Edge: cube edge midpoint. Vertex: cube corner.
@@ -71,16 +72,22 @@ pub enum SpireColor {
     White,
 }
 
+impl std::fmt::Display for Direction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label())
+    }
+}
+
 impl Direction {
     pub const ALL: [Direction; 26] = {
         use Direction::*;
         [
-            North, South, East, West, Forward, Back,
-            NorthEast, NorthWest, SouthEast, SouthWest,
-            NorthForward, NorthBack, SouthForward, SouthBack,
-            EastForward, EastBack, WestForward, WestBack,
-            NorthEastForward, NorthEastBack, NorthWestForward, NorthWestBack,
-            SouthEastForward, SouthEastBack, SouthWestForward, SouthWestBack,
+            PlusG, MinusG, PlusR, MinusR, PlusB, MinusB,
+            PlusRPlusG, MinusRPlusG, PlusRMinusG, MinusRMinusG,
+            PlusGPlusB, PlusGMinusB, MinusGPlusB, MinusGMinusB,
+            PlusRPlusB, PlusRMinusB, MinusRPlusB, MinusRMinusB,
+            PlusRPlusGPlusB, PlusRPlusGMinusB, MinusRPlusGPlusB, MinusRPlusGMinusB,
+            PlusRMinusGPlusB, PlusRMinusGMinusB, MinusRMinusGPlusB, MinusRMinusGMinusB,
         ]
     };
 
@@ -88,33 +95,47 @@ impl Direction {
     pub fn signs(self) -> (i8, i8, i8) {
         use Direction::*;
         match self {
-            North => (0, 1, 0),
-            South => (0, -1, 0),
-            East => (1, 0, 0),
-            West => (-1, 0, 0),
-            Forward => (0, 0, 1),
-            Back => (0, 0, -1),
-            NorthEast => (1, 1, 0),
-            NorthWest => (-1, 1, 0),
-            SouthEast => (1, -1, 0),
-            SouthWest => (-1, -1, 0),
-            NorthForward => (0, 1, 1),
-            NorthBack => (0, 1, -1),
-            SouthForward => (0, -1, 1),
-            SouthBack => (0, -1, -1),
-            EastForward => (1, 0, 1),
-            EastBack => (1, 0, -1),
-            WestForward => (-1, 0, 1),
-            WestBack => (-1, 0, -1),
-            NorthEastForward => (1, 1, 1),
-            NorthEastBack => (1, 1, -1),
-            NorthWestForward => (-1, 1, 1),
-            NorthWestBack => (-1, 1, -1),
-            SouthEastForward => (1, -1, 1),
-            SouthEastBack => (1, -1, -1),
-            SouthWestForward => (-1, -1, 1),
-            SouthWestBack => (-1, -1, -1),
+            PlusG => (0, 1, 0),
+            MinusG => (0, -1, 0),
+            PlusR => (1, 0, 0),
+            MinusR => (-1, 0, 0),
+            PlusB => (0, 0, 1),
+            MinusB => (0, 0, -1),
+            PlusRPlusG => (1, 1, 0),
+            MinusRPlusG => (-1, 1, 0),
+            PlusRMinusG => (1, -1, 0),
+            MinusRMinusG => (-1, -1, 0),
+            PlusGPlusB => (0, 1, 1),
+            PlusGMinusB => (0, 1, -1),
+            MinusGPlusB => (0, -1, 1),
+            MinusGMinusB => (0, -1, -1),
+            PlusRPlusB => (1, 0, 1),
+            PlusRMinusB => (1, 0, -1),
+            MinusRPlusB => (-1, 0, 1),
+            MinusRMinusB => (-1, 0, -1),
+            PlusRPlusGPlusB => (1, 1, 1),
+            PlusRPlusGMinusB => (1, 1, -1),
+            MinusRPlusGPlusB => (-1, 1, 1),
+            MinusRPlusGMinusB => (-1, 1, -1),
+            PlusRMinusGPlusB => (1, -1, 1),
+            PlusRMinusGMinusB => (1, -1, -1),
+            MinusRMinusGPlusB => (-1, -1, 1),
+            MinusRMinusGMinusB => (-1, -1, -1),
         }
+    }
+
+    /// Display label: the signed axis colors in R, G, B order (X = R, Y = G, Z = B), with the
+    /// real minus sign, e.g. `+G`, `+R−G`, `−R+G+B`. Used in every log line and message.
+    pub fn label(self) -> String {
+        let (x, y, z) = self.signs();
+        let mut out = String::new();
+        for (v, axis) in [(x, 'R'), (y, 'G'), (z, 'B')] {
+            if v != 0 {
+                out.push(if v > 0 { '+' } else { '\u{2212}' });
+                out.push(axis);
+            }
+        }
+        out
     }
 
     pub fn class(self) -> SpireClass {
@@ -346,7 +367,7 @@ pub fn activate_tunnel(ctx: &ReducerContext, spire_id: u32) -> Option<u32> {
     let neighbor_id = seed_world(ctx, nc);
     let back_dir = s.direction.opposite();
     let Some(back) = ctx.db.spire().by_world_direction().filter((neighbor_id, back_dir)).next() else {
-        log::error!("activate: world {neighbor_id} has no {back_dir:?} spire");
+        log::error!("activate: world {neighbor_id} has no {back_dir} spire");
         return None;
     };
     ctx.db.tunnel().spire_id().update(Tunnel {
@@ -367,7 +388,7 @@ pub fn activate_tunnel(ctx: &ReducerContext, spire_id: u32) -> Option<u32> {
     // Both ends of the new link hold the same charge (M1a): written through the one helper.
     set_charge(ctx, spire_id, TUNNEL_CHARGE_MAX, None);
     log::info!(
-        "activate: {:?}({spire_id}) on {} is Active, linked to {} ({back_dir:?}({}) linked back)",
+        "activate: {}({spire_id}) on {} is Active, linked to {} ({back_dir}({}) linked back)",
         s.direction,
         world_name(hc),
         world_name(nc),

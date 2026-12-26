@@ -222,7 +222,7 @@ pub fn decay_tunnels(ctx: &ReducerContext, tick: DecayTick) {
 
 fn spire_label(ctx: &ReducerContext, spire_id: u32) -> String {
     match ctx.db.spire().spire_id().find(spire_id) {
-        Some(s) => format!("{:?}({spire_id})@w{}", s.direction, s.world_id),
+        Some(s) => format!("{}({spire_id})@w{}", s.direction, s.world_id),
         None => format!("?({spire_id})"),
     }
 }

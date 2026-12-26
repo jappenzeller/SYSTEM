@@ -153,9 +153,9 @@ mod tests {
     fn leg_lengths_per_kind() {
         let north = [0.0, NODE_RADIUS, 0.0];
         let east = [NODE_RADIUS, 0.0, 0.0];
-        let player = [0.0, 0.0, 301.0]; // Forward, at player height
+        let player = [0.0, 0.0, 301.0]; // +B, at player height
         let forward_node = [0.0, 0.0, NODE_RADIUS];
-        // Rise + arc: 9 up, then a quarter circle at 310 from Forward to North.
+        // Rise + arc: 9 up, then a quarter circle at 310 from +B to +G.
         let first = path_length(player, north);
         assert!((first - (9.0 + NODE_RADIUS * QUARTER)).abs() < 1e-2, "{first}");
         // Arc only, node to node.
@@ -200,16 +200,16 @@ mod tests {
 
     #[test]
     fn full_timeline_with_waits_and_a_crossing() {
-        // Player under world 1's North, two nodes on world 1 (North, NorthEast at 310), a
-        // crossing to world 2's South... and down to a device under it.
+        // Player under world 1's +G, two nodes on world 1 (+G, +R+G at 310), a
+        // crossing to world 2's −G... and down to a device under it.
         let r = NODE_RADIUS;
         let h = r / 2f32.sqrt();
         let wp = [
-            (1, [0.0, 301.0, 0.0]),  // start: player under North
-            (1, [0.0, r, 0.0]),      // North
-            (1, [h, h, 0.0]),        // NorthEast: an eighth circle
-            (2, [h, -h, 0.0]),       // SouthEast on world 2 (crossing)
-            (2, [301.0 * 0.6, -301.0 * 0.8, 0.0]), // device near SouthEast on world 2
+            (1, [0.0, 301.0, 0.0]),  // start: player under +G
+            (1, [0.0, r, 0.0]),      // +G
+            (1, [h, h, 0.0]),        // +R+G: an eighth circle
+            (2, [h, -h, 0.0]),       // +R−G on world 2 (crossing)
+            (2, [301.0 * 0.6, -301.0 * 0.8, 0.0]), // device near +R−G on world 2
         ];
         let emit = 1_000_500; // between short pulses
         let t = timeline(&wp, emit);
@@ -218,12 +218,12 @@ mod tests {
         // Leg 0 (first): departs on the next 2 s pulse, 9 up = 1800 ms.
         let d0 = 1_002_000;
         assert_eq!(t[1], d0 + 1800);
-        // Leg 1 (arc): waits at North for the next 10 s pulse.
+        // Leg 1 (arc): waits at +G for the next 10 s pulse.
         let d1 = next_pulse(t[1], PULSE_LONG_MS);
         assert_eq!(d1, 1_010_000);
         let eighth = (r * std::f32::consts::FRAC_PI_4 / TRANSFER_SPEED * 1000.0).round() as u64;
         assert_eq!(t[2], d1 + eighth);
-        // Leg 2 (crossing): waits at NorthEast for the next 10 s pulse, 5 s across.
+        // Leg 2 (crossing): waits at +R+G for the next 10 s pulse, 5 s across.
         let d2 = next_pulse(t[2], PULSE_LONG_MS);
         assert!(d2 > t[2] && d2 % PULSE_LONG_MS == 0);
         assert_eq!(t[3], d2 + TUNNEL_CROSSING_MS);

@@ -168,7 +168,7 @@ namespace SystemClient
             Vector3 up = DirectionInfo.Unit(spire.Direction);
             Quaternion rotation = Quaternion.FromToRotation(Vector3.up, up);
             var position = new Vector3(spire.SpherePosition.X, spire.SpherePosition.Y, spire.SpherePosition.Z);
-            string label = spire.Direction.ToString();
+            string label = DirectionInfo.Label(spire.Direction);
 
             // The prefab is a unit-diameter sphere: scale by the diameter.
             var sphere = Instantiate(spherePrefab, transform);

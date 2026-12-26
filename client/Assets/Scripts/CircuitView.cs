@@ -7,7 +7,7 @@ namespace SystemClient
     /// <summary>
     /// The legacy WorldCircuit visual (a sphere) at each circuit's surface point on the current world,
     /// Unit(direction) × 300, flattened along the outward normal into a low dome, tinted with
-    /// the circuit's primary color (Green N/S, Red E/W, Blue Forward/Back).
+    /// the circuit's primary color (Green ±G, Red ±R, Blue ±B).
     /// </summary>
     public sealed class CircuitView : MonoBehaviour
     {
@@ -62,13 +62,13 @@ namespace SystemClient
 
             Vector3 up = DirectionInfo.Unit(spire.Direction);
             var go = Instantiate(circuitPrefab, transform);
-            go.name = $"Circuit {spire.Direction}";
+            go.name = $"Circuit {DirectionInfo.Label(spire.Direction)}";
             go.transform.SetPositionAndRotation(up * WorldConstants.WorldRadius, Quaternion.FromToRotation(Vector3.up, up));
             go.transform.localScale = circuitScale;
             if (go.TryGetComponent<Collider>(out var collider)) Destroy(collider);
 
             var renderer = go.GetComponent<MeshRenderer>();
-            var mat = new Material(renderer.sharedMaterial) { name = $"Circuit {spire.Direction}" };
+            var mat = new Material(renderer.sharedMaterial) { name = $"Circuit {DirectionInfo.Label(spire.Direction)}" };
             mat.SetColor("_BaseColor", DirectionInfo.Color(spire.Direction));
             renderer.sharedMaterial = mat;
             views[circuit.SpireId] = (go, mat);

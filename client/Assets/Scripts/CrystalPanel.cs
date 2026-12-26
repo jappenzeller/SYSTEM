@@ -63,6 +63,9 @@ namespace SystemClient
             };
         }
 
+        LocalPlayerController lastController;
+        bool lastShow;
+
         void Update()
         {
             bool show = bootstrap.SubscriptionApplied
@@ -70,7 +73,14 @@ namespace SystemClient
                         && registry.LocalRow != null
                         && !HasCrystal(me);
             if (panelRoot.activeSelf != show) panelRoot.SetActive(show);
-            if (registry.LocalController != null) registry.LocalController.CursorLockAllowed = !show;
+            // Only on a change, so other panels (the charge menu) can also hold the cursor.
+            var controller = registry.LocalController;
+            if (controller != null && (controller != lastController || show != lastShow))
+            {
+                controller.CursorLockAllowed = !show;
+                lastController = controller;
+                lastShow = show;
+            }
             if (show)
                 foreach (var b in colorButtons) b.interactable = !pending;
         }

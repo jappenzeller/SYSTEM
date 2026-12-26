@@ -6,11 +6,11 @@ using UnityEngine.InputSystem;
 namespace SystemClient
 {
     /// <summary>
-    /// Tunnel input. F travels through the tunnel the local player stands under; C charges it
-    /// with the player's matching packets. "Under" = within TravelRange of the anchor
+    /// Tunnel input. F travels through the tunnel the local player stands under (charging is in
+    /// the charge menu since M1a final). "Under" = within TravelRange of the anchor
     /// normalize(SpherePosition) × 301 of the nearest spire on the current world (same rule as
-    /// the server). The server checks status, links, color and packets; its errors show on the
-    /// HUD message line. Travel holds the local capsule until the player row arrives on the new
+    /// the server). The server checks status and links; its errors show on the HUD message
+    /// line. Travel holds the local capsule until the player row arrives on the new
     /// world (see LocalPlayerController.BeginHold).
     /// </summary>
     public sealed class TravelController : MonoBehaviour
@@ -46,25 +46,15 @@ namespace SystemClient
                 }
                 else message.Show("Travelled through the tunnel.");
             };
-            conn.Reducers.OnChargeTunnel += (ctx, spireId) =>
-            {
-                if (ctx.Event.CallerIdentity != bootstrap.LocalIdentity) return;
-                if (ctx.Event.Status is Status.Failed(var reason))
-                {
-                    message.Show($"Can't charge: {reason}");
-                    Debug.LogWarning($"charge_tunnel({spireId}) failed: {reason}");
-                }
-                else message.Show("Charging stream started (X cancels).");
-            };
         }
 
         void Update()
         {
             var keyboard = Keyboard.current;
             if (keyboard == null) return;
+            // M1a final: C opens the charge menu (ChargeMenu); F travels.
             bool travel = keyboard.fKey.wasPressedThisFrame;
-            bool charge = keyboard.cKey.wasPressedThisFrame;
-            if (!travel && !charge) return;
+            if (!travel) return;
             if (bootstrap.Connection == null || bootstrap.LocalIdentity is not Identity me) return;
             var controller = registry.LocalController;
             var capsule = registry.CapsuleOf(me);
@@ -75,16 +65,12 @@ namespace SystemClient
             if (spire == null) return;
             if (distance > TravelRange)
             {
-                message.Show($"Stand under a tunnel (within {TravelRange:0}); nearest is {spire.Direction}, {distance:0.0} away.");
+                message.Show($"Stand under a tunnel (within {TravelRange:0}); nearest is {DirectionInfo.Label(spire.Direction)}, {distance:0.0} away.");
                 return;
             }
 
-            if (travel)
-            {
-                controller.BeginHold();
-                bootstrap.Connection.Reducers.Travel(spire.SpireId);
-            }
-            else bootstrap.Connection.Reducers.ChargeTunnel(spire.SpireId);
+            controller.BeginHold();
+            bootstrap.Connection.Reducers.Travel(spire.SpireId);
         }
 
         /// <summary>Spire on <paramref name="world"/> whose anchor is nearest to <paramref name="p"/>.</summary>

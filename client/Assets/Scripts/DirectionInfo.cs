@@ -7,42 +7,45 @@ namespace SystemClient
 
     /// <summary>
     /// Client-side mirror of the server's Direction helpers (server/src/world.rs).
-    /// Axes: North/South = ±Y, East/West = ±X, Forward/Back = ±Z.
+    /// Axes are colors: X = R, Y = G, Z = B; names list signed axes in R, G, B order (PlusRMinusG).
     /// Class: 1 axis cardinal, 2 edge, 3 vertex. Color: cardinal Y green, X red, Z blue;
     /// edge XY yellow, YZ cyan, XZ magenta; vertex white. Pure functions only.
     /// </summary>
     public static class DirectionInfo
     {
-        public static Vector3Int Signs(Direction d) => d switch
+        /// <summary>Axis signs from the variant name: PlusRMinusG = (1, -1, 0).</summary>
+        public static Vector3Int Signs(Direction d)
         {
-            Direction.North => new(0, 1, 0),
-            Direction.South => new(0, -1, 0),
-            Direction.East => new(1, 0, 0),
-            Direction.West => new(-1, 0, 0),
-            Direction.Forward => new(0, 0, 1),
-            Direction.Back => new(0, 0, -1),
-            Direction.NorthEast => new(1, 1, 0),
-            Direction.NorthWest => new(-1, 1, 0),
-            Direction.SouthEast => new(1, -1, 0),
-            Direction.SouthWest => new(-1, -1, 0),
-            Direction.NorthForward => new(0, 1, 1),
-            Direction.NorthBack => new(0, 1, -1),
-            Direction.SouthForward => new(0, -1, 1),
-            Direction.SouthBack => new(0, -1, -1),
-            Direction.EastForward => new(1, 0, 1),
-            Direction.EastBack => new(1, 0, -1),
-            Direction.WestForward => new(-1, 0, 1),
-            Direction.WestBack => new(-1, 0, -1),
-            Direction.NorthEastForward => new(1, 1, 1),
-            Direction.NorthEastBack => new(1, 1, -1),
-            Direction.NorthWestForward => new(-1, 1, 1),
-            Direction.NorthWestBack => new(-1, 1, -1),
-            Direction.SouthEastForward => new(1, -1, 1),
-            Direction.SouthEastBack => new(1, -1, -1),
-            Direction.SouthWestForward => new(-1, -1, 1),
-            Direction.SouthWestBack => new(-1, -1, -1),
-            _ => Vector3Int.zero,
-        };
+            var name = d.ToString();
+            var v = Vector3Int.zero;
+            for (int i = 0; i < name.Length;)
+            {
+                int sign = name.Length - i >= 4 && name[i] == 'P' ? 1 : -1;
+                i += sign > 0 ? 4 : 5;
+                if (i >= name.Length) break;
+                switch (name[i++])
+                {
+                    case 'R': v.x = sign; break;
+                    case 'G': v.y = sign; break;
+                    case 'B': v.z = sign; break;
+                }
+            }
+            return v;
+        }
+
+        /// <summary>
+        /// Signed label in R, G, B order with the real minus sign (U+2212): +G, +R−G,
+        /// −R+G+B. Used everywhere a direction is shown.
+        /// </summary>
+        public static string Label(Direction d)
+        {
+            var s = Signs(d);
+            var sb = new System.Text.StringBuilder(6);
+            if (s.x != 0) sb.Append(s.x > 0 ? '+' : '\u2212').Append('R');
+            if (s.y != 0) sb.Append(s.y > 0 ? '+' : '\u2212').Append('G');
+            if (s.z != 0) sb.Append(s.z > 0 ? '+' : '\u2212').Append('B');
+            return sb.ToString();
+        }
 
         /// <summary>The axis, or the normalized sum of two or three axes.</summary>
         public static Vector3 Unit(Direction d) => ((Vector3)Signs(d)).normalized;

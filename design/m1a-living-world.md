@@ -86,6 +86,10 @@ Still the one function `network_fee`, now with the rate, quota and harmonics. Fe
 - **Charging or Inactive (growth):** matching color only, as today. Reaching 100 activates (cardinal only) and creates or re-forms the neighbor.
 - **Active (maintenance):** any color except complements, at $e(\Delta)/p$ points per packet, up to 100. The player picks what to send (or all of the inventory); what isn't needed returns.
 
+### Where you can charge from (Jim, 2026-12-26)
+
+No proximity. A player can charge any tunnel on a world where they stand or have a storage device, picked from a menu. Inventory charges tunnels on the player's current world; a device charges tunnels on its own world. To charge a far world: ship to a device there, then tell that device to charge.
+
 ## 5. Storage as a sender
 
 New reducer `send_from_storage(device_id, composition, target)` with target either another storage device **of the same owner** (trade comes in M5) or a tunnel (charge, by the rules above).
@@ -139,7 +143,7 @@ New public singleton `tuning` with the defaults above: decay rates, isolation ti
 
 ## Migration
 
-New tables only (`device_stream`, `world_state`, `tuning`, schedule tables). Existing Active links already have both ends at 100. World 6 Forward (Charging 29.6) starts decaying at 1 point/h. World 8 (0,2,0) hangs off World 2 by one link and will collapse unless someone keeps the (0,1,0)–(0,2,0) link up: expected, and the first live test of collapse.
+New tables only (`device_stream`, `world_state`, `tuning`, schedule tables). Existing Active links already have both ends at 100. World 6 +B (Charging 29.6) starts decaying at 1 point/h. World 8 (0,2,0) hangs off World 2 by one link and will collapse unless someone keeps the (0,1,0)–(0,2,0) link up: expected, and the first live test of collapse.
 
 ## Exit check (M1a, from the plan)
 

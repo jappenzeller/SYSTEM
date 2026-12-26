@@ -49,7 +49,6 @@ use crate::packet_path::{self as path, PULSE_SHORT_MS, STREAM_PACKETS_PER_PULSE}
 use crate::transfer_rules::{self as rules, Node};
 use crate::wave::{self, Sample};
 use crate::world::{self as worlds, spire, tunnel, world, Spire, TunnelStatus};
-use crate::world_rules;
 use crate::{player, Vec3};
 
 // ---- Tables ---------------------------------------------------------------------------
@@ -212,7 +211,7 @@ fn name_of(ctx: &ReducerContext, id: Identity) -> String {
 
 fn spire_label(ctx: &ReducerContext, spire_id: u32) -> String {
     match ctx.db.spire().spire_id().find(spire_id) {
-        Some(s) => format!("{:?}({spire_id})@w{}", s.direction, s.world_id),
+        Some(s) => format!("{}({spire_id})@w{}", s.direction, s.world_id),
         None => format!("?({spire_id})"),
     }
 }
@@ -315,7 +314,7 @@ fn launch(
     t
 }
 
-/// "emit 12:00:04.000; dep 04.000 → North(1)@w1 05.800; dep 10.000 → ...": the planned
+/// "emit 12:00:04.000; dep 04.000 → +G(1)@w1 05.800; dep 10.000 → ...": the planned
 /// departures (derived as arrival − leg time) and arrivals, seconds within the minute.
 fn plan_label(ctx: &ReducerContext, t: &NetworkTransfer) -> String {
     let wp: Vec<(u32, V3)> = t.waypoints.iter().zip(&t.waypoint_worlds).map(|(p, w)| (*w, arr(p))).collect();
@@ -417,10 +416,12 @@ pub fn send_to_storage(ctx: &ReducerContext, composition: Vec<WaveSample>) -> Re
     Ok(())
 }
 
-/// Starts a stream of the caller's inventory packets matching the tunnel of `spire_id` up to
-/// its sphere. The caller must be on that world, within `TRAVEL_RANGE` of the surface point
-/// under it. Each emitted transfer goes up, `network_fee` takes what the tunnel needs, and
-/// the rest comes back down to where the caller stood at emission.
+/// Starts a stream of the caller's inventory packets for the tunnel of `spire_id` up to its
+/// sphere. M1a final: no range check; the tunnel must be on the caller's current world. The
+/// stream carries only what's needed (`transfer_rules::charge_send`: the packets the tunnel
+/// would take; no fee nodes on the way, so no margin). Each emitted transfer goes up, the
+/// tunnel takes what it needs, and the rest comes back down to where the caller stood at
+/// emission.
 #[spacetimedb::reducer]
 pub fn charge_tunnel(ctx: &ReducerContext, spire_id: u32) -> Result<(), String> {
     crate::admin::require_may_act(ctx)?;
@@ -428,33 +429,30 @@ pub fn charge_tunnel(ctx: &ReducerContext, spire_id: u32) -> Result<(), String> 
     if ctx.db.outbound_stream().owner().find(sender).is_some() {
         return Err("You are already sending (cancel the stream first)".into());
     }
-    let (world_id, start) = player_world(ctx, sender)?;
+    let (world_id, _) = player_world(ctx, sender)?;
     let s = ctx.db.spire().spire_id().find(spire_id).ok_or_else(|| format!("No spire {spire_id}"))?;
     if s.world_id != world_id {
         return Err("That tunnel is on another world".into());
-    }
-    if !world_rules::in_travel_range(arr(&start), s.direction.signs()) {
-        return Err(format!("Stand within {} of the point under the {:?} tunnel", world_rules::TRAVEL_RANGE, s.direction));
     }
     let Some(freq) = s.direction.tunnel_frequency() else {
         return Err("White tunnels can't be charged yet".into());
     };
     let t = ctx.db.tunnel().spire_id().find(spire_id).ok_or("No tunnel row")?;
     if t.charge >= rules::CHARGE_MAX {
-        return Err(format!("The {:?} tunnel is already full", s.direction));
+        return Err(format!("The {} tunnel is already full", s.direction));
     }
     let inv = ctx.db.inventory().owner().find(sender).ok_or("You have no inventory")?;
     let have = to_samples(&inv.composition);
-    // M1a: send what the tunnel would take now (growth: matching only; an Active link: any
+    // Send what the tunnel would take now (growth: matching only; an Active link: any
     // non-complement, best efficiency first). Leftovers still return.
     let active = t.status == TunnelStatus::Active;
-    let send = rules::direct_charge(&have, Some(freq), active, t.charge, living::tuning(ctx).harmonic_w3).absorbed;
+    let send = rules::charge_send(&have, Some(freq), active, t.charge, living::tuning(ctx).harmonic_w3, &[], STREAM_PACKETS_PER_PULSE);
     let n = wave::total(&send);
     if n == 0 {
         return Err(if active {
-            format!("You have no packets that can charge the {:?} link (complements can't)", s.direction)
+            format!("You have no packets that can charge the {} link (complements can't)", s.direction)
         } else {
-            format!("You have no packets of the {:?} tunnel's color (a tunnel that isn't Active takes its own color only)", s.direction)
+            format!("You have no packets of the {} tunnel's color (a tunnel that isn't Active takes its own color only)", s.direction)
         });
     }
     let inv_after = rules::subtract(&have, &send)?;
@@ -614,7 +612,7 @@ fn emit_from(ctx: &ReducerContext, st: OutboundStream, g: Option<&Graph>, emit_m
                 return end_stream(ctx, st, "stopped (left the tunnel's world)");
             }
             if ctx.db.tunnel().spire_id().find(s.spire_id).is_none_or(|t| t.charge >= rules::CHARGE_MAX) {
-                return end_stream(ctx, st, &format!("stopped ({:?} tunnel full)", s.direction));
+                return end_stream(ctx, st, &format!("stopped ({} tunnel full)", s.direction));
             }
             (vec![s.spire_id], vec![(world_id, pos), (world_id, s.sphere_position), (world_id, pos)])
         }
@@ -964,7 +962,10 @@ fn device_plan(ctx: &ReducerContext, g: &Graph, src: &StorageDevice, target: Dev
 
 /// M1a: starts a device stream of `composition` from the caller's device `device_id` to
 /// another device of theirs or to a tunnel (charged by the direct-charging rules at the
-/// target; leftovers return to the device). The owner can be anywhere. Up to
+/// target; leftovers return to the device). The owner can be anywhere. M1a final: a tunnel
+/// target must be on the device's own world, and the stream carries only what's needed: of
+/// `composition`, the packets the tunnel would take plus a worst-case margin for the fees at
+/// the nodes before it (`transfer_rules::charge_send`); the rest stays in the device. Up to
 /// `device_stream_per_pulse` packets leave per 2 s pulse, with the same routing, path and fee
 /// as player transfers.
 #[spacetimedb::reducer]
@@ -978,13 +979,14 @@ pub fn send_from_storage(ctx: &ReducerContext, device_id: u64, composition: Vec<
     if ctx.db.device_stream().device_id().find(device_id).is_some() {
         return Err("That device is already sending (cancel its stream first)".into());
     }
-    let send = wave::normalize(&to_samples(&composition));
-    let n = wave::total(&send);
-    if n == 0 {
+    let mut send = wave::normalize(&to_samples(&composition));
+    if wave::total(&send) == 0 {
         return Err("Nothing to send".into());
     }
-    let after = rules::subtract(&to_samples(&src.composition), &send).map_err(|e| format!("Can't send: {e}"))?;
-    let w3 = living::tuning(ctx).harmonic_w3;
+    rules::subtract(&to_samples(&src.composition), &send).map_err(|e| format!("Can't send: {e}"))?;
+    let tuning = living::tuning(ctx);
+    let w3 = tuning.harmonic_w3;
+    let g = Graph::build(ctx);
     match target {
         DeviceTarget::Device(id) => {
             if id == device_id {
@@ -998,12 +1000,27 @@ pub fn send_from_storage(ctx: &ReducerContext, device_id: u64, composition: Vec<
         }
         DeviceTarget::Tunnel(spire_id) => {
             let s = ctx.db.spire().spire_id().find(spire_id).ok_or_else(|| format!("No spire {spire_id}"))?;
+            if s.world_id != src.world_id {
+                return Err("A device can only charge tunnels on its own world (ship to a device there first)".into());
+            }
             let t = ctx.db.tunnel().spire_id().find(spire_id).ok_or("No tunnel row")?;
             let freq = s.direction.tunnel_frequency().ok_or("White tunnels can't be charged yet")?;
             if t.charge >= rules::CHARGE_MAX {
-                return Err(format!("The {:?} tunnel is already full", s.direction));
+                return Err(format!("The {} tunnel is already full", s.direction));
             }
-            let useful = rules::direct_charge(&send, Some(freq), t.status == TunnelStatus::Active, t.charge, w3).absorbed;
+            // Fee nodes: the route's nodes before the target (same world, so no crossing).
+            let (route, _) = device_plan(ctx, &g, &src, target).map_err(|e| format!("Can't send: {e}"))?;
+            let out = &route[..route.len().div_ceil(2).saturating_sub(1)];
+            let rates: Vec<f32> = out
+                .iter()
+                .enumerate()
+                .filter_map(|(i, id)| {
+                    let nt = ctx.db.tunnel().spire_id().find(*id)?;
+                    (nt.status == TunnelStatus::Active && nt.charge < rules::CHARGE_MAX)
+                        .then(|| rules::fee_rate(i == 0, false, tuning.fee_first_node, tuning.fee_later_node, tuning.fee_world_crossing))
+                })
+                .collect();
+            let useful = rules::charge_send(&send, Some(freq), t.status == TunnelStatus::Active, t.charge, w3, &rates, tuning.device_stream_per_pulse);
             if useful.is_empty() {
                 return Err(if t.status == TunnelStatus::Active {
                     "None of these packets can charge that link (complements can't)".into()
@@ -1011,10 +1028,12 @@ pub fn send_from_storage(ctx: &ReducerContext, device_id: u64, composition: Vec<
                     "A tunnel that isn't Active takes its own color only".into()
                 });
             }
+            send = useful;
         }
     }
-    let g = Graph::build(ctx);
     device_plan(ctx, &g, &src, target).map_err(|e| format!("Can't send: {e}"))?;
+    let n = wave::total(&send);
+    let after = rules::subtract(&to_samples(&src.composition), &send).map_err(|e| format!("Can't send: {e}"))?;
 
     let mut reserved = to_samples(&src.reserved);
     reserved.extend(send.iter().copied());

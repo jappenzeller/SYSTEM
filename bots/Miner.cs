@@ -39,6 +39,7 @@ public sealed class Miner
 
     // M1a keeper (QAI by default, spawns with --Keeper).
     bool _testShipDone;
+    bool _testChargeOtherDone;
     uint? _keepTarget;
     bool _keepCharging;
     bool _keepStopSent;
@@ -193,6 +194,13 @@ public sealed class Miner
             _conn.Reducers.SendFromStorage(td.DeviceId, comp, new DeviceTarget.Tunnel(_config.TestShipTo));
         }
 
+        if (_config.TestChargeOther > 0 && !_testChargeOtherDone)
+        {
+            _testChargeOtherDone = true;
+            _log($"TestChargeOther: calling charge_tunnel({SpireName(_config.TestChargeOther)}) from {BotWorld.Name(BotWorld.Current(_conn, _me))}.");
+            _conn.Reducers.ChargeTunnel(_config.TestChargeOther);
+        }
+
         if (_config.IsKeeper && KeeperStep(walker, dt)) { Account(2, dt); return; }
 
         // Session start and end.
@@ -325,27 +333,22 @@ public sealed class Miner
             var (link, tn, best) = invPick!.Value;
             LogSkip(low, link, tn, best, "inventory");
             if (_keepTarget != link.SpireId)
-                _log($"Keeper: {SpireName(link.SpireId)} at {tn!.Charge:F1} is below {threshold:F0}; walking under it to charge from the inventory ({InventoryText()}).");
+                _log($"Keeper: {SpireName(link.SpireId)} at {tn!.Charge:F1} is below {threshold:F0}; charging it from the inventory ({InventoryText()}).");
             _keepTarget = link.SpireId;
             if (_conn.Db.MiningSession.Miner.Find(_me) is not null && !_keepStopSent)
             {
                 _keepStopSent = true;
                 _conn.Reducers.StopMining();
             }
-            var anchor = BotWorld.Anchor(link);
-            if (Vector3.Distance(walker.Position, anchor) > BotWorld.UseRange)
-            {
-                walker.StepToward(anchor, _config.WalkSpeed, dt);
-                return true;
-            }
+            // M1a final: charge_tunnel has no range check; any tunnel on the bot's world.
             _keepCharging = true;
             _keepStopSent = false;
             _log($"Keeper: calling charge_tunnel({SpireName(link.SpireId)}); tunnel {TunnelText(link.SpireId)}.");
             _conn.Reducers.ChargeTunnel(link.SpireId);
             return true;
         }
-        // From storage, while the bot keeps mining.
-        if (_conn.Db.StorageDevice.Owner.Find(_me) is StorageDevice d && _storer.CanShip(d) && Total(d.Reserved) == 0
+        // From storage, while the bot keeps mining (M1a final: only a device on this world).
+        if (_conn.Db.StorageDevice.Owner.Find(_me) is StorageDevice d && d.WorldId == world.WorldId && _storer.CanShip(d) && Total(d.Reserved) == 0
             && PickLink(low, d.Composition, w3) is { } dp)
         {
             LogSkip(low, dp.s, dp.t, dp.e, $"device {d.DeviceId}");
@@ -483,7 +486,7 @@ public sealed class Miner
         return true;
     }
 
-    string SpireName(uint id) => _conn.Db.Spire.SpireId.Find(id) is Spire s ? $"{s.Direction}({id})@w{s.WorldId}" : $"?({id})";
+    string SpireName(uint id) => _conn.Db.Spire.SpireId.Find(id) is Spire s ? $"{BotWorld.Label(s.Direction)}({id})@w{s.WorldId}" : $"?({id})";
 
     string TunnelText(uint id) => _conn.Db.Tunnel.SpireId.Find(id) is Tunnel t ? $"{t.Charge:F1} {t.Status} linked {t.ConnectedWorldId?.ToString() ?? "-"}" : "?";
 

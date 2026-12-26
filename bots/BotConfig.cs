@@ -37,7 +37,7 @@ public sealed class BotConfig
     /// mine on the new world and send to the home device across worlds.
     /// </summary>
     public bool TestTravel { get; set; } = false;
-    /// <summary>Test only: place the storage device under this cardinal spire (e.g. Forward) instead of where the bot stands.</summary>
+    /// <summary>Test only: place the storage device under this cardinal spire (e.g. PlusB or +B) instead of where the bot stands.</summary>
     public string StorageNear { get; set; } = "";
     /// <summary>Test only: run the store step once at start with whatever the inventory holds (not only when full).</summary>
     public bool StoreNow { get; set; } = false;
@@ -49,6 +49,9 @@ public sealed class BotConfig
     /// <summary>Test only (M1a): once at start, ship TestShipCount packets of the bot's color from its device to this spire's tunnel.</summary>
     public uint TestShipTo { get; set; } = 0;
     public uint TestShipCount { get; set; } = 20;
+
+    /// <summary>Test only (M1a final): once at start, call charge_tunnel on this spire (e.g. one on another world; must fail).</summary>
+    public uint TestChargeOther { get; set; } = 0;
 
     /// <summary>
     /// Account kind as the bot believes it (bot_account is private, so the bot can't read it):
@@ -91,6 +94,7 @@ public sealed class BotConfig
             if (StorageNear.Length > 0) set.Add("StorageNear");
             if (StoreNow) set.Add("StoreNow");
             if (TestShipTo > 0) set.Add("TestShipTo");
+            if (TestChargeOther > 0) set.Add("TestChargeOther");
             return set;
         }
     }

@@ -24,12 +24,52 @@ public static class BotWorld
 
     public static Vector3 Pos(Vec3 v) => new(v.X, v.Y, v.Z);
 
-    public static float? TunnelFrequency(Direction d)
+    /// <summary>
+    /// Axis signs (x, y, z) of a direction, from its name: axes are colors (X = R, Y = G,
+    /// Z = B), e.g. PlusRMinusG = (1, -1, 0).
+    /// </summary>
+    public static (int x, int y, int z) Signs(Direction d)
     {
         var name = d.ToString();
-        bool y = name.Contains("North") || name.Contains("South");
-        bool x = name.Contains("East") || name.Contains("West");
-        bool z = name.Contains("Forward") || name.Contains("Back");
+        int x = 0, y = 0, z = 0;
+        for (int i = 0; i < name.Length;)
+        {
+            int sign = name.AsSpan(i).StartsWith("Plus") ? 1 : -1;
+            i += sign > 0 ? 4 : 5;
+            switch (name[i++])
+            {
+                case 'R': x = sign; break;
+                case 'G': y = sign; break;
+                case 'B': z = sign; break;
+            }
+        }
+        return (x, y, z);
+    }
+
+    /// <summary>Signed label in R, G, B order with the real minus sign: +G, +R−G, −R+G+B.</summary>
+    public static string Label(Direction d)
+    {
+        var (x, y, z) = Signs(d);
+        var sb = new System.Text.StringBuilder();
+        foreach (var (v, a) in new[] { (x, 'R'), (y, 'G'), (z, 'B') })
+            if (v != 0) sb.Append(v > 0 ? '+' : '\u2212').Append(a);
+        return sb.ToString();
+    }
+
+    /// <summary>A direction from its variant name (PlusB) or label (+B, -B, \u2212B); null if none.</summary>
+    public static Direction? ParseDirection(string text)
+    {
+        if (Enum.TryParse<Direction>(text, true, out var d)) return d;
+        var norm = text.Replace('\u2212', '-').Replace(" ", "").ToUpperInvariant();
+        foreach (var v in Enum.GetValues<Direction>())
+            if (Label(v).Replace('\u2212', '-') == norm) return v;
+        return null;
+    }
+
+    public static float? TunnelFrequency(Direction d)
+    {
+        var (sx, sy, sz) = Signs(d);
+        bool x = sx != 0, y = sy != 0, z = sz != 0;
         return (x, y, z) switch
         {
             (true, false, false) => Frequencies.Parse("Red"),
@@ -42,6 +82,9 @@ public static class BotWorld
         };
     }
 
-    public static bool IsCardinal(Direction d) => d is Direction.North or Direction.South or Direction.East
-        or Direction.West or Direction.Forward or Direction.Back;
+    public static bool IsCardinal(Direction d)
+    {
+        var (x, y, z) = Signs(d);
+        return Math.Abs(x) + Math.Abs(y) + Math.Abs(z) == 1;
+    }
 }

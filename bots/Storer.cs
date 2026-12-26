@@ -7,8 +7,9 @@ namespace SystemBots;
 /// <summary>
 /// The store step of the bot loop, used by <see cref="Miner"/> when the inventory is full.
 /// Slice 4: places the bot's storage device if it has none. Slice 5b: starts a stream of what
-/// fits in the device (1000 per color, landed + reserved); if nothing fits, walks to the
-/// nearest non-full tunnel of the bot's color on its current world and starts a charge stream.
+/// fits in the device (1000 per color, landed + reserved); if nothing fits, starts a charge
+/// stream to the nearest non-full tunnel of the bot's color on its current world (M1a final:
+/// no walking, charge_tunnel has no range check).
 /// Either way it waits until the stream has ended and every packet in flight is back before
 /// the next action. Logs stream start and end, each emitted transfer with its planned
 /// arrival times, the fee at each node, deliveries and returns.
@@ -231,11 +232,11 @@ public sealed class Storer
     /// </summary>
     public bool ShipFromStorage(StorageDevice device, bool lowestFirst, uint? onlySpire = null)
     {
-        var world = BotWorld.Current(_conn, _me);
-        if (world is null || !CanShip(device)) return false;
+        // M1a final: a device charges tunnels on its own world only.
+        if (!CanShip(device)) return false;
         float w3 = W3;
         var candidates = new List<(Spire s, Tunnel t, float e, uint need)>();
-        foreach (var s in _conn.Db.Spire.WorldId.Filter(world.WorldId))
+        foreach (var s in _conn.Db.Spire.WorldId.Filter(device.WorldId))
         {
             if (onlySpire is uint only && s.SpireId != only) continue;
             if (_conn.Db.Tunnel.SpireId.Find(s.SpireId) is not Tunnel t || t.Charge >= 100f) continue;
@@ -261,8 +262,9 @@ public sealed class Storer
             : candidates.OrderByDescending(c => c.e).ThenBy(c => Vector3.Distance(BotWorld.Pos(c.s.SpherePosition), dp)).First();
         var tf = BotWorld.TunnelFrequency(pick.s.Direction);
         bool active = pick.t.Status == TunnelStatus.Active;
-        // Best colors first, about what the tunnel needs (a little extra for the fees on the way).
-        uint left = pick.need + pick.need / 20 + 2;
+        // Offer every useful packet: the server sends only what's needed (the tunnel's need plus
+        // a fee margin) and the rest stays in the device.
+        uint left = uint.MaxValue;
         var send = new List<WaveSample>();
         foreach (var w in device.Composition
                      .Where(w => w.Count > 0)
@@ -318,7 +320,7 @@ public sealed class Storer
                 if (far is not null)
                 {
                     _farTarget = BotWorld.Anchor(far);
-                    _farName = $"{far.Direction}({far.SpireId})";
+                    _farName = $"{BotWorld.Label(far.Direction)}({far.SpireId})";
                     _log($"TestFarStorage: walking to the {_farName} area before sending, {Vector3.Distance(walker.Position, _farTarget.Value):F0} away.");
                 }
             }
@@ -355,14 +357,9 @@ public sealed class Storer
             }
             _noTunnelLogged = false;
             _chargeTarget = target.SpireId;
-            _log($"Device full; walking to {SpireName(target.SpireId)} (tunnel {TunnelText(target.SpireId)}) to charge it, {Vector3.Distance(walker.Position, BotWorld.Anchor(target)):F0} away.");
+            _log($"Device full; charging {SpireName(target.SpireId)} (tunnel {TunnelText(target.SpireId)}) from the inventory.");
         }
-        var anchor = BotWorld.Anchor(target);
-        if (Vector3.Distance(walker.Position, anchor) > BotWorld.UseRange)
-        {
-            walker.StepToward(anchor, _config.WalkSpeed, dt);
-            return true;
-        }
+        // M1a final: no range check; any tunnel on the bot's world.
         _chargeFirstDone = true;
         _log($"Calling charge_tunnel({SpireName(target.SpireId)}) with {Frequencies.Describe(inv.Composition)}; tunnel {TunnelText(target.SpireId)}.");
         _conn.Reducers.ChargeTunnel(target.SpireId);
@@ -380,7 +377,7 @@ public sealed class Storer
     bool StepToNamedSpire(SphereWalker walker, float dt, string direction)
     {
         var world = BotWorld.Current(_conn, _me);
-        if (world is null || !Enum.TryParse<Direction>(direction, out var d)) return false;
+        if (world is null || BotWorld.ParseDirection(direction) is not Direction d) return false;
         var s = _conn.Db.Spire.WorldId.Filter(world.WorldId).FirstOrDefault(x => x.Direction == d);
         if (s is null) return false;
         var anchor = BotWorld.Anchor(s);
@@ -394,7 +391,7 @@ public sealed class Storer
         .Select(s => s.SpireId)
         .FirstOrDefault();
 
-    string SpireName(uint id) => _conn.Db.Spire.SpireId.Find(id) is Spire s ? $"{s.Direction}({id})@w{s.WorldId}" : $"?({id})";
+    string SpireName(uint id) => _conn.Db.Spire.SpireId.Find(id) is Spire s ? $"{BotWorld.Label(s.Direction)}({id})@w{s.WorldId}" : $"?({id})";
 
     string RouteText(List<uint> route) => string.Join(" → ", route.Select(SpireName));
 

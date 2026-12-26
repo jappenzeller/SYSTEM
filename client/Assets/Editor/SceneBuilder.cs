@@ -321,6 +321,79 @@ namespace SystemClient.Editor
             ("Cyan", FrequencyInfo.Cyan), ("Blue", FrequencyInfo.Blue), ("Magenta", FrequencyInfo.Magenta),
         };
 
+        /// <summary>M1a final: the charge menu (ChargeMenu): a centered panel with source buttons and a scroll list.</summary>
+        static void BuildChargeMenu(DefaultControls.Resources res, Font font, GameObject canvasGo, Bootstrap bootstrap,
+            PlayerRegistry registry, CurrentWorld currentWorld, HudMessage hudMessage)
+        {
+            var panelGo = DefaultControls.CreatePanel(res);
+            panelGo.name = "Charge Menu";
+            panelGo.transform.SetParent(canvasGo.transform, false);
+            var prt = panelGo.GetComponent<RectTransform>();
+            prt.anchorMin = prt.anchorMax = prt.pivot = new Vector2(0.5f, 0.5f);
+            prt.sizeDelta = new Vector2(860f, 640f);
+            panelGo.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.82f);
+
+            var title = MakeText(res, font, panelGo.transform, "Title", "Charge", 26,
+                new Vector2(0f, 290f), new Vector2(820f, 40f));
+            title.alignment = TextAnchor.MiddleCenter;
+
+            Button SourceButton(string name, string label, float x)
+            {
+                var b = DefaultControls.CreateButton(res);
+                b.name = name;
+                b.transform.SetParent(panelGo.transform, false);
+                Place(b, new Vector2(x, 248f), new Vector2(220f, 34f));
+                var t = b.GetComponentInChildren<Text>(true);
+                t.font = font; t.fontSize = 18; t.text = label;
+                return b.GetComponent<Button>();
+            }
+            var inv = SourceButton("Inventory Button", "From inventory (C)", -120f);
+            var dev = SourceButton("Device Button", "From device (V)", 120f);
+
+            var header = MakeText(res, font, panelGo.transform, "Header", "", 18,
+                new Vector2(0f, 210f), new Vector2(820f, 30f));
+            header.alignment = TextAnchor.MiddleCenter;
+            header.color = new Color(0.8f, 0.85f, 1f);
+
+            var scrollGo = DefaultControls.CreateScrollView(res);
+            scrollGo.name = "List";
+            scrollGo.transform.SetParent(panelGo.transform, false);
+            Place(scrollGo, new Vector2(0f, -40f), new Vector2(820f, 470f));
+            scrollGo.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.05f);
+            var scroll = scrollGo.GetComponent<ScrollRect>();
+            scroll.horizontal = false;
+            scroll.scrollSensitivity = 30f;
+            var content = scroll.content;
+            content.anchorMin = new Vector2(0f, 1f);
+            content.anchorMax = new Vector2(1f, 1f);
+            content.pivot = new Vector2(0.5f, 1f);
+            var vlg = content.gameObject.AddComponent<VerticalLayoutGroup>();
+            vlg.padding = new RectOffset(10, 10, 8, 8);
+            vlg.spacing = 4f;
+            vlg.childControlWidth = vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true;
+            vlg.childForceExpandHeight = false;
+            content.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            var hint = MakeText(res, font, panelGo.transform, "Hint", "Esc closes.  X cancels an inventory send, B a device send.", 16,
+                new Vector2(0f, -296f), new Vector2(820f, 28f));
+            hint.alignment = TextAnchor.MiddleCenter;
+            hint.color = new Color(1f, 1f, 1f, 0.6f);
+
+            var menu = canvasGo.AddComponent<ChargeMenu>();
+            Set(menu, "bootstrap", bootstrap);
+            Set(menu, "registry", registry);
+            Set(menu, "currentWorld", currentWorld);
+            Set(menu, "message", hudMessage);
+            Set(menu, "panelRoot", panelGo);
+            Set(menu, "titleText", title);
+            Set(menu, "headerText", header);
+            Set(menu, "inventoryButton", inv);
+            Set(menu, "deviceButton", dev);
+            Set(menu, "rowsParent", content);
+            Set(menu, "font", font);
+        }
+
         /// <summary>Centered panel with six color buttons (CrystalPanel).</summary>
         static void BuildCrystalPanel(DefaultControls.Resources res, Font font, GameObject canvasGo,
             Bootstrap bootstrap, PlayerRegistry registry)
@@ -382,7 +455,7 @@ namespace SystemClient.Editor
             message.alignment = TextAnchor.MiddleCenter;
             message.color = new Color(1f, 0.9f, 0.5f);
             var hint = MakeText(res, font, canvasGo.transform, "Mining Hint",
-                "E: mine / stop     P: place storage     T: stream inventory to storage     C: charge tunnel     X: cancel stream     F: travel     V: ship from storage     B: cancel ship", 20,
+                "E: mine / stop     P: place storage     T: stream inventory to storage     C: charge menu (inventory)     V: charge menu (device)     X: cancel stream     B: cancel device send     F: travel", 20,
                 Vector2.zero, new Vector2(1700f, 36f));
             var hrt = hint.GetComponent<RectTransform>();
             hrt.anchorMin = hrt.anchorMax = hrt.pivot = new Vector2(0.5f, 0f);
@@ -402,8 +475,6 @@ namespace SystemClient.Editor
             var storageInput = canvasGo.AddComponent<StorageController>();
             Set(storageInput, "bootstrap", bootstrap);
             Set(storageInput, "message", hudMessage);
-            Set(storageInput, "registry", registry);
-            Set(storageInput, "currentWorld", currentWorld);
 
             // M1a: isolation countdown banner (top center) and the collapse message.
             var banner = MakeText(res, font, canvasGo.transform, "World Status Banner", "", 28,
@@ -413,6 +484,8 @@ namespace SystemClient.Editor
             brt.anchoredPosition = new Vector2(0f, -16f);
             banner.alignment = TextAnchor.MiddleCenter;
             banner.color = new Color(1f, 0.55f, 0.1f);
+            BuildChargeMenu(res, font, canvasGo, bootstrap, registry, currentWorld, hudMessage);
+
             var worldStatus = canvasGo.AddComponent<WorldStatusHud>();
             Set(worldStatus, "bootstrap", bootstrap);
             Set(worldStatus, "currentWorld", currentWorld);

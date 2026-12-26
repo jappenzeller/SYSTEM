@@ -266,7 +266,7 @@ public sealed class BotSession
                     (s.SpherePosition.Z - p.Z) * (s.SpherePosition.Z - p.Z))))
                 .OrderBy(t => t.d)
                 .FirstOrDefault();
-            if (best.s is not null) nearest = $"{best.s.Direction} (spire {best.s.SpireId}, {best.d:F1} units)";
+            if (best.s is not null) nearest = $"{BotWorld.Label(best.s.Direction)} (spire {best.s.SpireId}, {best.d:F1} units)";
         }
         _log($"World: {worlds} world(s), {spires} spires, {tunnels} tunnels. Nearest spire: {nearest}.");
     }

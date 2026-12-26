@@ -79,7 +79,7 @@ pub enum SourceState {
 }
 
 /// One emitting circuit per cardinal spire. Position (spire direction at radius 300)
-/// and primary frequency (Green N/S, Red E/W, Blue Forward/Back) are derived.
+/// and primary frequency (Green ±G, Red ±R, Blue ±B) are derived.
 #[spacetimedb::table(accessor = circuit, public)]
 pub struct Circuit {
     #[primary_key]
@@ -274,7 +274,7 @@ fn emit_for_circuit(ctx: &ReducerContext, c: Circuit) -> Result<(), String> {
     ctx.db.circuit().spire_id().update(Circuit { last_emission: ctx.timestamp, ..c });
     if shortfall > 0 {
         log::info!(
-            "emit_sources: circuit {circuit_id} ({direction:?}) had {live} live, emitted {shortfall}"
+            "emit_sources: circuit {circuit_id} ({direction}) had {live} live, emitted {shortfall}"
         );
     }
     Ok(())

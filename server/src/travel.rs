@@ -24,14 +24,14 @@ pub fn travel(ctx: &ReducerContext, spire_id: u32) -> Result<(), String> {
     }
     let t = ctx.db.tunnel().spire_id().find(spire_id).ok_or("No tunnel row")?;
     let (TunnelStatus::Active, Some(target_id)) = (t.status, t.connected_world_id) else {
-        return Err(format!("The {:?} tunnel is not open ({:?}, charge {:.1})", s.direction, t.status, t.charge));
+        return Err(format!("The {} tunnel is not open ({:?}, charge {:.1})", s.direction, t.status, t.charge));
     };
     let here = [pos.x, pos.y, pos.z];
     if !world_rules::in_travel_range(here, s.direction.signs()) {
         let a = world_rules::travel_anchor(s.direction.signs());
         let d = crate::geom::length(crate::geom::sub(here, a));
         return Err(format!(
-            "Stand within {} of the point under the {:?} tunnel ({d:.1} away)",
+            "Stand within {} of the point under the {} tunnel ({d:.1} away)",
             world_rules::TRAVEL_RANGE,
             s.direction
         ));
@@ -51,7 +51,7 @@ pub fn travel(ctx: &ReducerContext, spire_id: u32) -> Result<(), String> {
         ..me
     });
     log::info!(
-        "travel: {name} went through {:?}({spire_id}) from {} to {}, arriving near {arrive_dir:?} at ({:.1}, {:.1}, {:.1})",
+        "travel: {name} went through {}({spire_id}) from {} to {}, arriving near {arrive_dir} at ({:.1}, {:.1}, {:.1})",
         s.direction,
         world_name(from),
         world_name(target.coords()),

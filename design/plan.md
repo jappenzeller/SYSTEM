@@ -65,6 +65,8 @@ Scope:
 
 - **Charge menu, remote charging (Jim, 2026-12-26).** No proximity: a player charges any tunnel on a world where they stand or have a storage device, picked from a menu (C). Source: inventory (tunnels on the player's current world) or a storage device (tunnels on the device's own world). To charge a far world, ship to a device there first, then tell it to charge. Server: drop `charge_tunnel`'s range check; restrict `send_from_storage` tunnel targets to the device's world. Menu lists eligible tunnels with charge and expected points; unusable ones disabled with the reason. Design: `design/m1a-living-world.md`, "Where you can charge from".
 
+- **Send only what's needed** (from the part 2 report): a charge send carries the tunnel's need plus a fee margin, not the whole source; shorter ships, and growth ships don't stall at 99 from fees.
+- All three are in `.claude/prompts/2026-12-26-m1a-final.md`.
 - **Direction names by axis color (Jim, 2026-12-26).** Drop North/South/East/West/Forward/Back. Axes are colors: X = R, Y = G, Z = B. Labels are signed, always in R, G, B order: cardinal `+R`, `−R`, `+G`, `−G`, `+B`, `−B`; edge e.g. `+R+G`, `+G−B`; vertex e.g. `+R+G+B`. An edge label also reads as its tunnel color (R+G = Yellow, G+B = Cyan, R+B = Magenta; three axes = White). Code: enum variants `PlusR`, `MinusR`, `PlusRPlusG`, … (Rust and C#), display labels with the signs. Everywhere: server enum, bindings, client `DirectionInfo`, HUD, menus, logs, bots, `CLAUDE.md`, current design docs (old docs and reports stay as written). Renaming enum variants changes the `spire` table's type, so local data is wiped (acceptable). "North pole" (the +G pole) stays as an informal term in player-facing text and conversation, to ground people; code and labels use +G.
 
 **Exit M1a:** in the test environment, QAI plus 4 test spawns run 24 h unattended; no device stays full for more than an agreed time; neglected tunnels decay.
@@ -73,7 +75,7 @@ Scope:
 
 ### Before M2: player model (Jim, 2026-12-26)
 
-Replace the placeholder player capsules before the game goes on the cloud test site. Jim chose the abstract probe (core in the crystal color, R/G/B satellites); QAI glows all the colors; `bot_account` becomes public so the client knows who is QAI. Design: `design/visuals-3-player-probe.md`; prompt `.claude/prompts/2026-12-26-visuals-3-player-probe.md` (after the final M1a prompt).
+Replace the placeholder player capsules before the game goes on the cloud test site. Jim chose the abstract probe (core in the crystal color, R/G/B satellites); QAI glows all the colors; `bot_account` becomes public so the client knows who is QAI. Also storage devices as orbital shapes (spherical-harmonic surfaces; $d_{z^2}$ for storage), semi-opaque wave packet discs, and starting crystals limited to Red, Green and Blue (Jim, 2026-12-26), panel keys that toggle, labels hidden by the planet, and the inventory HUD splitting "arriving" (mining) from "sending" (outgoing) (storage text showed through the world) (C closes the charge menu and re-locks the cursor) (Jim: too translucent, but keep the blending where packets overlap; trails fine). Design: `design/visuals-3-player-probe.md`; prompt `.claude/prompts/2026-12-26-visuals-3-player-probe.md` (after the final M1a prompt).
 
 ### M2 Cloud test deployment (part of option 3; between M1a and M1b)
 
@@ -120,6 +122,7 @@ Replace the placeholder player capsules before the game goes on the cloud test s
 
 - Pace of node-to-node arcs (M3 may answer).
 - **Progression (Jim, 2026-12-25, idea):** what a player contributes to the network (fees paid, maintenance) counts as experience; levels unlock construction tech, more crystal slots, shorter crystal-switch cooldowns. Design with construction (after M3); recording starts then (Jim: development data can be wiped anyway).
+- **Construction notes (Jim, 2026-12-26):** devices take quantum-orbital shapes (order $\ell$ can show tier; full hydrogen shapes with radial nodes for upgrades). Components attach to devices as add-ons. Research and development is mixing colors: you build difficult color cubes or parts, which become components. Open: whether orbital shapes also mark player development (e.g. shells on the probe) or only world objects.
 - Admin pattern: store the owner identity from `init` in a private table.
 - Cleanup of old research folders in the repo root.
 

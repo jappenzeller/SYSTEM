@@ -10,18 +10,14 @@ namespace SystemClient
     /// Local storage input. P places the local player's storage device where they stand (if
     /// they have none); T starts a stream of the whole landed inventory to it (slice 5b: 5
     /// packets leave per 2 s pulse); X cancels the local stream (storage or charge; the rest
-    /// returns to the inventory). M1a: V ships from the device to the tunnel the player stands
-    /// under (within TravelController.TravelRange of its anchor): for an Active link every
-    /// stored packet with efficiency above 0, for any other tunnel its own color only (growth);
-    /// the server returns what the tunnel doesn't take. B cancels the device stream. The server
+    /// returns to the inventory). B cancels the device stream. Charging from the inventory or
+    /// the device is in the charge menu (C, V; ChargeMenu, M1a final). The server
     /// checks everything; failures show the server's text.
     /// </summary>
     public sealed class StorageController : MonoBehaviour
     {
         [SerializeField] Bootstrap bootstrap;
         [SerializeField] HudMessage message;
-        [SerializeField] PlayerRegistry registry;
-        [SerializeField] CurrentWorld currentWorld;
 
         void Awake()
         {
@@ -69,7 +65,7 @@ namespace SystemClient
                     message.Show($"Can't ship: {reason}");
                     Debug.LogWarning($"send_from_storage failed: {reason}");
                 }
-                else message.Show($"Shipping {Total(composition)} packets from your device (B cancels).");
+                else message.Show("Your device is sending what the tunnel needs (B cancels).");
             };
             conn.Reducers.OnCancelDeviceStream += (ctx, deviceId) =>
             {
@@ -86,9 +82,8 @@ namespace SystemClient
             bool place = keyboard.pKey.wasPressedThisFrame;
             bool send = keyboard.tKey.wasPressedThisFrame;
             bool cancel = keyboard.xKey.wasPressedThisFrame;
-            bool ship = keyboard.vKey.wasPressedThisFrame;
             bool cancelShip = keyboard.bKey.wasPressedThisFrame;
-            if (!place && !send && !cancel && !ship && !cancelShip) return;
+            if (!place && !send && !cancel && !cancelShip) return;
             if (bootstrap.Connection == null || bootstrap.LocalIdentity is not Identity me) return;
             var conn = bootstrap.Connection;
             if (conn.Db.Player.Identity.Find(me) == null) return;
@@ -107,53 +102,18 @@ namespace SystemClient
                 return;
             }
 
-            if (ship || cancelShip)
+            if (cancelShip)
             {
                 var device = conn.Db.StorageDevice.Owner.Find(me);
                 if (device == null) { message.Show("You have no storage device (P places one)."); return; }
-                if (cancelShip)
-                {
-                    if (conn.Db.DeviceStream.DeviceId.Find(device.DeviceId) == null) message.Show("Your device isn't shipping.");
-                    else conn.Reducers.CancelDeviceStream(device.DeviceId);
-                    return;
-                }
-                Ship(conn, me, device);
+                if (conn.Db.DeviceStream.DeviceId.Find(device.DeviceId) == null) message.Show("Your device isn't shipping.");
+                else conn.Reducers.CancelDeviceStream(device.DeviceId);
                 return;
             }
 
             var inv = conn.Db.Inventory.Owner.Find(me);
             if (inv == null || inv.TotalPackets == 0) { message.Show("Nothing to send."); return; }
             conn.Reducers.SendToStorage(inv.Composition);
-        }
-
-        void Ship(DbConnection conn, Identity me, StorageDevice device)
-        {
-            var capsule = registry.CapsuleOf(me);
-            if (capsule == null || currentWorld.WorldId is not uint world) return;
-            var spire = TravelController.NearestSpire(conn, world, capsule.position, out float distance);
-            if (spire == null) return;
-            if (distance > TravelController.TravelRange)
-            {
-                message.Show($"Stand under a tunnel to ship to it (within {TravelController.TravelRange:0}); nearest is {spire.Direction}, {distance:0.0} away.");
-                return;
-            }
-            var tunnel = conn.Db.Tunnel.SpireId.Find(spire.SpireId);
-            if (tunnel == null) return;
-            bool active = tunnel.Status == TunnelStatus.Active;
-            float? f = DirectionInfo.Frequency(spire.Direction);
-            float w3 = LivingRules.HarmonicW3(conn);
-            var send = new List<WaveSample>();
-            foreach (var s in device.Composition)
-                if (s.Count > 0 && LivingRules.TakeEfficiency(s.Frequency, f, active, w3) > 0f)
-                    send.Add(s);
-            if (send.Count == 0)
-            {
-                message.Show(active
-                    ? $"Your device holds nothing that charges {spire.Direction}."
-                    : $"Your device holds none of {spire.Direction}'s color.");
-                return;
-            }
-            conn.Reducers.SendFromStorage(device.DeviceId, send, new DeviceTarget.Tunnel(spire.SpireId));
         }
 
         static uint Total(List<WaveSample> composition)

@@ -14,8 +14,9 @@ namespace SystemClient
     /// nearest tunnel's color, status and charge (refreshed a few times a second).
     /// Slice 5: the nearest tunnel is on the current world; Active tunnels show their linked world.
     /// M1a: the tunnel line warns below tuning.keeper_threshold and shows what a charge would do:
-    /// points for the inventory (C) and the device (V), packets × efficiency / 5 capped at the
-    /// deficit (LivingRules.ExpectedCharge). A device stream line: "Shipping N of M to ...".
+    /// points for the inventory (C) and, if it's on this world, the device (V), packets ×
+    /// efficiency / 5 capped at the deficit (LivingRules.ExpectedCharge). C and V open the
+    /// charge menu (ChargeMenu), which can charge any tunnel on the world. A device stream line: "Shipping N of M to ...".
     /// </summary>
     public sealed class InventoryHud : MonoBehaviour
     {
@@ -141,7 +142,7 @@ namespace SystemClient
             if (best == null) { tunnelText.text = ""; return; }
             var t = bootstrap.Connection.Db.Tunnel.SpireId.Find(best.SpireId);
             string color = ColorName(DirectionInfo.Color(best.Direction));
-            if (t == null) { tunnelText.text = $"Tunnel {best.Direction} ({color}): ?"; return; }
+            if (t == null) { tunnelText.text = $"Tunnel {DirectionInfo.Label(best.Direction)} ({color}): ?"; return; }
             var conn = bootstrap.Connection;
             bool active = t.Status == TunnelStatus.Active;
             float threshold = LivingRules.KeeperThreshold(conn);
@@ -154,10 +155,15 @@ namespace SystemClient
                 var inv = conn.Db.Inventory.Owner.Find(me);
                 var dev = conn.Db.StorageDevice.Owner.Find(me);
                 var (ip, iu) = inv == null ? (0f, 0u) : LivingRules.ExpectedCharge(inv.Composition, f, active, t.Charge, w3);
-                var (dp, du) = dev == null ? (0f, 0u) : LivingRules.ExpectedCharge(dev.Composition, f, active, t.Charge, w3);
-                expect = $"\nC: +{ip:0.#} pts ({iu} from inventory)\nV: +{dp:0.#} pts ({du} from device)";
+                expect = $"\nC (inventory): +{ip:0.#} pts ({iu} packets)";
+                // A device charges tunnels on its own world only (M1a final).
+                if (dev != null && currentWorld.IsCurrent(dev.WorldId))
+                {
+                    var (dp, du) = LivingRules.ExpectedCharge(dev.Composition, f, active, t.Charge, w3);
+                    expect += $"\nV (device): +{dp:0.#} pts ({du} packets)";
+                }
             }
-            tunnelText.text = $"Tunnel {best.Direction} ({color}): {t.Charge:0.#} / 100, {t.Status}{warning}{linked}{expect}";
+            tunnelText.text = $"Tunnel {DirectionInfo.Label(best.Direction)} ({color}): {t.Charge:0.#} / 100, {t.Status}{warning}{linked}{expect}";
         }
 
         void UpdateDeviceStream(Identity me)
@@ -170,7 +176,7 @@ namespace SystemClient
             foreach (var s in ds.Remaining) n += s.Count;
             string target = ds.Target switch
             {
-                DeviceTarget.Tunnel(var id) when conn.Db.Spire.SpireId.Find(id) is Spire sp => $"{sp.Direction} tunnel",
+                DeviceTarget.Tunnel(var id) when conn.Db.Spire.SpireId.Find(id) is Spire sp => $"{DirectionInfo.Label(sp.Direction)} tunnel",
                 DeviceTarget.Device(var id) => $"device {id}",
                 _ => "?",
             };
@@ -186,7 +192,7 @@ namespace SystemClient
             string target = st.Kind == TransferKind.Storage
                 ? $"to storage {st.DeviceId}"
                 : st.SpireId is uint id && bootstrap.Connection.Db.Spire.SpireId.Find(id) is Spire sp
-                    ? $"charging {sp.Direction}"
+                    ? $"charging {DirectionInfo.Label(sp.Direction)}"
                     : "charging";
             outboundText.text = $"Outbound {n} of {st.TotalPackets} ({target}), X cancels";
         }
