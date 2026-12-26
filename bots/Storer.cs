@@ -39,6 +39,10 @@ public sealed class Storer
     bool _chargeFirstDone;
     double? _cancelAt;
     bool _cancelled;
+    bool _shipPending;
+    double _shipRetryAt;
+    /// <summary>Don't ship for less than this many packets of need (avoids 1-packet streams).</summary>
+    const uint MinShip = 5;
 
     static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
     static double Now => Clock.Elapsed.TotalSeconds;
@@ -97,6 +101,27 @@ public sealed class Storer
                 _log($"charge_tunnel({SpireName(spireId)}) failed: {r}. Retrying in {RetryAfter:F0} s.");
                 _retryAt = Now + RetryAfter;
             }
+        };
+        conn.Reducers.OnSendFromStorage += (ctx, deviceId, comp, target) =>
+        {
+            if (ctx.Event.CallerIdentity != _me) return;
+            if (ctx.Event.Status is Status.Failed(var r))
+            {
+                _shipPending = false;
+                _shipRetryAt = Now + RetryAfter;
+                _log($"send_from_storage(device {deviceId}, {Frequencies.Describe(comp)}) failed: {r}. Retrying in {RetryAfter:F0} s.");
+            }
+        };
+        conn.Db.DeviceStream.OnInsert += (_, ds) =>
+        {
+            if (ds.Owner != _me) return;
+            _shipPending = false;
+            _log($"Device stream started: device {ds.DeviceId} → {TargetText(ds.Target)}, {Frequencies.Describe(ds.Remaining)}.");
+        };
+        conn.Db.DeviceStream.OnDelete += (_, ds) =>
+        {
+            if (ds.Owner != _me) return;
+            _log($"Device stream ended: device {ds.DeviceId} → {TargetText(ds.Target)} (see the server log for counts).");
         };
         conn.Db.StorageDevice.OnInsert += (_, d) =>
         {
@@ -181,8 +206,84 @@ public sealed class Storer
         if (_config.TestChargeFirst && !_chargeFirstDone) return Charge(walker, dt, inv);
         var fits = Fitting(device, inv);
         if (fits.Count > 0) return Send(walker, dt, device, fits);
+        // M1a: the device is full. Ship from storage to a link (keepers: the lowest; spawns:
+        // the one their color charges best), then wait for the leftovers to come back.
+        if (_conn.Db.DeviceStream.DeviceId.Find(device.DeviceId) is not null || Total(device.Reserved) > 0 || _shipPending) return true;
+        if (Now >= _shipRetryAt && ShipFromStorage(device, _config.IsKeeper)) return true;
         return Charge(walker, dt, inv);
     }
+
+    public float W3 => _conn.Db.Tuning.Id.Find(0)?.Values.HarmonicW3 ?? 0f;
+    public float KeeperThreshold => _conn.Db.Tuning.Id.Find(0)?.Values.KeeperThreshold ?? 60f;
+
+    /// <summary>The bot's device can start a ship now (no stream, nothing pending, not in a retry wait).</summary>
+    public bool CanShip(StorageDevice d) =>
+        !_shipPending && Now >= _shipRetryAt && _conn.Db.DeviceStream.DeviceId.Find(d.DeviceId) is null;
+
+    /// <summary>
+    /// M1a: starts a device stream to a tunnel on the bot's world: an Active link below 100
+    /// (any color the device holds that isn't its complement) or a Charging tunnel of a color
+    /// the device holds (growth). Keepers pick the lowest link (or <paramref name="onlySpire"/>);
+    /// spawns the best efficiency, then the nearest to the device. Sends about what the
+    /// tunnel needs. True if a send was started.
+    /// </summary>
+    public bool ShipFromStorage(StorageDevice device, bool lowestFirst, uint? onlySpire = null)
+    {
+        var world = BotWorld.Current(_conn, _me);
+        if (world is null || !CanShip(device)) return false;
+        float w3 = W3;
+        var candidates = new List<(Spire s, Tunnel t, float e, uint need)>();
+        foreach (var s in _conn.Db.Spire.WorldId.Filter(world.WorldId))
+        {
+            if (onlySpire is uint only && s.SpireId != only) continue;
+            if (_conn.Db.Tunnel.SpireId.Find(s.SpireId) is not Tunnel t || t.Charge >= 100f) continue;
+            var f = BotWorld.TunnelFrequency(s.Direction);
+            if (f is null) continue;
+            float e;
+            if (t.Status == TunnelStatus.Active)
+                e = device.Composition.Where(w => w.Count > 0).Select(w => Frequencies.Efficiency(w.Frequency, f, w3)).DefaultIfEmpty(0f).Max();
+            else if (t.Status == TunnelStatus.Charging)
+                e = device.Composition.Any(w => w.Count > 0 && Frequencies.SameMode(w.Frequency, f.Value)) ? 1f : 0f;
+            else continue;
+            if (e <= 0f) continue;
+            uint need = (uint)MathF.Ceiling((100f - t.Charge) * 5f / e);
+            if (need < MinShip) continue;
+            candidates.Add((s, t, e, need));
+        }
+        if (candidates.Count == 0) return false;
+        var dp = BotWorld.Pos(device.Position);
+        var pick = lowestFirst
+            ? candidates.OrderBy(c => c.t.Status == TunnelStatus.Active ? 0 : 1).ThenBy(c => c.t.Charge).First()
+            : candidates.OrderByDescending(c => c.e).ThenBy(c => Vector3.Distance(BotWorld.Pos(c.s.SpherePosition), dp)).First();
+        var tf = BotWorld.TunnelFrequency(pick.s.Direction);
+        bool active = pick.t.Status == TunnelStatus.Active;
+        // Best colors first, about what the tunnel needs (a little extra for the fees on the way).
+        uint left = pick.need + pick.need / 20 + 2;
+        var send = new List<WaveSample>();
+        foreach (var w in device.Composition
+                     .Where(w => w.Count > 0)
+                     .Select(w => (w, e: active ? Frequencies.Efficiency(w.Frequency, tf, w3) : (Frequencies.SameMode(w.Frequency, tf!.Value) ? 1f : 0f)))
+                     .Where(x => x.e > 0f)
+                     .OrderByDescending(x => x.e))
+        {
+            if (left == 0) break;
+            uint take = Math.Min(w.w.Count, left);
+            send.Add(new WaveSample(w.w.Frequency, w.w.Amplitude, w.w.Phase, take));
+            left -= take;
+        }
+        if (send.Count == 0) return false;
+        _shipPending = true;
+        _log($"Shipping from device {device.DeviceId} to {SpireName(pick.s.SpireId)} (tunnel {TunnelText(pick.s.SpireId)}, efficiency {pick.e:F2}, needs about {pick.need}): {Frequencies.Describe(send)}.");
+        _conn.Reducers.SendFromStorage(device.DeviceId, send, new DeviceTarget.Tunnel(pick.s.SpireId));
+        return true;
+    }
+
+    string TargetText(DeviceTarget t) => t switch
+    {
+        DeviceTarget.Tunnel(var id) => SpireName(id),
+        DeviceTarget.Device(var id) => $"device {id}",
+        _ => "?",
+    };
 
     /// <summary>StoreNow: true until the first store step has started (or there was nothing to store).</summary>
     public bool WantsStoreNow(Inventory inv) => _config.StoreNow && !_storeNowDone && inv.TotalPackets > 0;

@@ -8,8 +8,9 @@
 //!   (slice 5b, `packet_path::leg_ms`), linked Active tunnels by `TUNNEL_CROSSING_MS`. Built
 //!   per transfer from the spire and tunnel rows.
 //! - Timing (path shape, pulses, streams) is in `packet_path`.
-//! - `network_fee`: the one absorption rule (slice 5). Every sphere a transfer reaches, and
-//!   every direct charge, takes its tunnel's matching packets through it.
+//! - `network_fee` (M1a): the one fee rule at a node (rate, stochastic quota, harmonics; only
+//!   Active links below 100 take it). `direct_charge`: a Charge transfer at its target (growth:
+//!   matching only; maintenance: any non-complement at its efficiency).
 //! - `subtract`, `count_of`, `fits_capacity`: covering a send from the inventory and the
 //!   device capacity with reservations.
 
@@ -175,7 +176,7 @@ pub fn route(nodes: &[Node], links: &[(usize, usize)], from: usize, to: usize) -
 
 // ---- The network fee ------------------------------------------------------------------
 
-/// Result of `network_fee`.
+/// Result of `network_fee` and `direct_charge`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fee {
     /// Packets the tunnel takes (normalized; empty if none).
@@ -186,20 +187,94 @@ pub struct Fee {
     pub new_charge: f32,
 }
 
-/// The one absorption rule. A tunnel of color `tunnel_freq` (`None` = white: matches
-/// nothing) at `charge` takes the matching packets it still needs: need =
-/// (100 − charge) × `FEE_PACKETS_PER_POINT`, absorbed = min(matching, need), new charge =
-/// charge + absorbed / `FEE_PACKETS_PER_POINT`, capped at 100 (exactly 100 when the need is
-/// met). Matching is `same_mode` only. A full tunnel absorbs nothing.
-///
-/// This is the tax on automatic network transport (and the price of direct charging); the
-/// rule is expected to change, so it lives only here.
-pub fn network_fee(composition: &[Sample], tunnel_freq: Option<f32>, charge: f32) -> Fee {
+fn unchanged(remaining: Vec<Sample>, charge: f32) -> Fee {
+    Fee { absorbed: Vec::new(), remaining, new_charge: charge.min(CHARGE_MAX) }
+}
+
+/// `x` rounded to a whole number stochastically: ⌊x⌋, plus 1 when `draw` (uniform in [0, 1))
+/// is below the fraction. The mean is `x`.
+pub fn stochastic_round(x: f32, draw: f32) -> u32 {
+    let x = x.max(0.0);
+    let base = x.floor();
+    base as u32 + u32::from(draw < x - base)
+}
+
+/// The fee rate at a node: `first` at the route's first node, `later` after it, plus
+/// `crossing` when the transfer has just crossed into another world.
+pub fn fee_rate(first_node: bool, crossed: bool, first: f32, later: f32, crossing: f32) -> f32 {
+    (if first_node { first } else { later }) + if crossed { crossing } else { 0.0 }
+}
+
+/// Takes packets for a tunnel, best efficiency first, skipping efficiency 0, until `max`
+/// packets are taken or the charge reaches `CHARGE_MAX`. Each packet adds
+/// e / `FEE_PACKETS_PER_POINT` points.
+fn take_best(composition: &[Sample], tunnel_freq: f32, charge: f32, max: u32, w3: f32) -> Fee {
     let mut remaining = wave::normalize(composition);
-    let unchanged = |remaining: Vec<Sample>| Fee { absorbed: Vec::new(), remaining, new_charge: charge.min(CHARGE_MAX) };
-    let Some(tf) = tunnel_freq else { return unchanged(remaining) };
+    let mut order: Vec<(usize, f32)> = remaining
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (i, wave::efficiency(s.frequency, Some(tunnel_freq), w3)))
+        .filter(|(_, e)| *e > 0.0)
+        .collect();
+    order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let per_point = FEE_PACKETS_PER_POINT as f32;
+    let mut points = 0.0f32;
+    let deficit = (CHARGE_MAX - charge).max(0.0);
+    let mut left = max;
+    let mut absorbed: Vec<Sample> = Vec::new();
+    for (i, e) in order {
+        let s = &mut remaining[i];
+        let mut take = 0;
+        while take < s.count && left > 0 && points < deficit - 1e-4 {
+            take += 1;
+            left -= 1;
+            points += e / per_point;
+        }
+        if take > 0 {
+            absorbed.push(Sample { count: take, ..*s });
+            s.count -= take;
+        }
+    }
+    let new_charge = if points >= deficit - 1e-4 && !absorbed.is_empty() { CHARGE_MAX } else { (charge + points).min(CHARGE_MAX) };
+    Fee { absorbed: wave::normalize(&absorbed), remaining: wave::normalize(&remaining), new_charge }
+}
+
+/// M1a: the one network fee (maintenance paid by traffic), at a node a transfer reaches.
+/// The node's tunnel must be Active and below 100; otherwise nothing is taken. The quota is
+/// n × `rate` packets (n = packets in the transfer), rounded stochastically with `draw`
+/// (uniform in [0, 1)) and never above n. Up to the quota, the tunnel takes packets best
+/// efficiency first (`wave::efficiency` with weight `w3`), skipping complements, and stops
+/// when its deficit is covered. Each packet adds e / `FEE_PACKETS_PER_POINT` points. White
+/// tunnels (`None`) take nothing. The rule is expected to change, so it lives only here.
+pub fn network_fee(composition: &[Sample], tunnel_freq: Option<f32>, active: bool, charge: f32, rate: f32, w3: f32, draw: f32) -> Fee {
+    let remaining = wave::normalize(composition);
+    let Some(tf) = tunnel_freq else { return unchanged(remaining, charge) };
+    if !active || charge >= CHARGE_MAX {
+        return unchanged(remaining, charge);
+    }
+    let n = wave::total(&remaining);
+    let quota = stochastic_round(n as f32 * rate, draw).min(n);
+    if quota == 0 {
+        return unchanged(remaining, charge);
+    }
+    take_best(&remaining, tf, charge, quota, w3)
+}
+
+/// M1a: direct charging of a tunnel (a player's or a device's Charge transfer at its target).
+/// - Growth (`active` false, Charging or Inactive): matching packets only (`same_mode`),
+///   need = (100 − charge) × `FEE_PACKETS_PER_POINT`; reaching 100 is what activates.
+/// - Maintenance (`active` true): any color except complements, best efficiency first, at
+///   e / `FEE_PACKETS_PER_POINT` points each, up to 100.
+///
+/// White tunnels (`None`) take nothing. A full tunnel takes nothing.
+pub fn direct_charge(composition: &[Sample], tunnel_freq: Option<f32>, active: bool, charge: f32, w3: f32) -> Fee {
+    let mut remaining = wave::normalize(composition);
+    let Some(tf) = tunnel_freq else { return unchanged(remaining, charge) };
     if charge >= CHARGE_MAX {
-        return unchanged(remaining);
+        return unchanged(remaining, charge);
+    }
+    if active {
+        return take_best(&remaining, tf, charge, u32::MAX, w3);
     }
     // Round the need up from tiny float error (e.g. 95.6 × 5 = 477.99997).
     let need = (((CHARGE_MAX - charge) * FEE_PACKETS_PER_POINT as f32) + 1e-3).floor().max(0.0) as u32;
@@ -427,54 +502,126 @@ mod tests {
     }
 
     #[test]
-    fn fee_takes_matching_only() {
+    fn growth_takes_matching_only() {
         let c = vec![s(FREQ_GREEN, 300), s(FREQ_RED, 20)];
-        let f = network_fee(&c, Some(FREQ_GREEN), 0.0);
+        let f = direct_charge(&c, Some(FREQ_GREEN), false, 0.0, 0.0);
         assert_eq!(f.absorbed, vec![s(FREQ_GREEN, 300)]);
         assert_eq!(f.remaining, vec![s(FREQ_RED, 20)]);
         assert!((f.new_charge - 60.0).abs() < 1e-4);
         for col in [FREQ_BLUE, FREQ_YELLOW, FREQ_CYAN, FREQ_MAGENTA] {
-            let f = network_fee(&c, Some(col), 0.0);
+            let f = direct_charge(&c, Some(col), false, 0.0, 0.0);
             assert!(f.absorbed.is_empty());
             assert_eq!(f.remaining, wave::normalize(&c));
             assert_eq!(f.new_charge, 0.0);
         }
         // Within tolerance matches; outside doesn't.
-        assert_eq!(network_fee(&[s(FREQ_GREEN + 0.005, 5)], Some(FREQ_GREEN), 0.0).absorbed.len(), 1);
-        assert!(network_fee(&[s(FREQ_GREEN + 0.02, 5)], Some(FREQ_GREEN), 0.0).absorbed.is_empty());
+        assert_eq!(direct_charge(&[s(FREQ_GREEN + 0.005, 5)], Some(FREQ_GREEN), false, 0.0, 0.0).absorbed.len(), 1);
+        assert!(direct_charge(&[s(FREQ_GREEN + 0.02, 5)], Some(FREQ_GREEN), false, 0.0, 0.0).absorbed.is_empty());
     }
 
     #[test]
-    fn fee_is_limited_by_need_and_caps_at_100() {
+    fn growth_is_limited_by_need_and_caps_at_100() {
         // Charge 90 needs 50 packets.
-        let f = network_fee(&[s(FREQ_BLUE, 80)], Some(FREQ_BLUE), 90.0);
+        let f = direct_charge(&[s(FREQ_BLUE, 80)], Some(FREQ_BLUE), false, 90.0, 0.0);
         assert_eq!(f.absorbed, vec![s(FREQ_BLUE, 50)]);
         assert_eq!(f.remaining, vec![s(FREQ_BLUE, 30)]);
         assert_eq!(f.new_charge, 100.0);
         // Float charge from 0.2 steps: 4.4 needs 478 (not 477).
-        let f = network_fee(&[s(FREQ_GREEN, 900)], Some(FREQ_GREEN), 4.4);
+        let f = direct_charge(&[s(FREQ_GREEN, 900)], Some(FREQ_GREEN), false, 4.4, 0.0);
         assert_eq!(wave::total(&f.absorbed), 478);
         assert_eq!(f.new_charge, 100.0);
         // Full tunnel absorbs nothing.
-        let f = network_fee(&[s(FREQ_GREEN, 10)], Some(FREQ_GREEN), 100.0);
+        let f = direct_charge(&[s(FREQ_GREEN, 10)], Some(FREQ_GREEN), false, 100.0, 0.0);
         assert!(f.absorbed.is_empty());
         assert_eq!(f.new_charge, 100.0);
         // Partial: 16 + 80/5 = 32.
-        let f = network_fee(&[s(FREQ_BLUE, 80)], Some(FREQ_BLUE), 16.0);
+        let f = direct_charge(&[s(FREQ_BLUE, 80)], Some(FREQ_BLUE), false, 16.0, 0.0);
         assert!((f.new_charge - 32.0).abs() < 1e-4);
     }
 
     #[test]
-    fn fee_white_takes_nothing_and_can_empty_a_transfer() {
+    fn growth_white_takes_nothing_and_can_empty_a_transfer() {
         let c = vec![s(FREQ_GREEN, 10)];
-        let f = network_fee(&c, None, 0.0);
+        let f = direct_charge(&c, None, false, 0.0, 0.0);
         assert!(f.absorbed.is_empty());
         assert_eq!(f.remaining, c);
         // A single-color transfer smaller than the need is used up.
-        let f = network_fee(&c, Some(FREQ_GREEN), 0.0);
+        let f = direct_charge(&c, Some(FREQ_GREEN), false, 0.0, 0.0);
         assert!(f.remaining.is_empty());
         assert_eq!(wave::total(&f.absorbed), 10);
         assert!((f.new_charge - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stochastic_rounding_has_the_right_mean() {
+        assert_eq!(stochastic_round(0.1, 0.05), 1);
+        assert_eq!(stochastic_round(0.1, 0.15), 0);
+        assert_eq!(stochastic_round(2.0, 0.0), 2);
+        let mean: f32 = (0..1000).map(|k| stochastic_round(0.25, k as f32 / 1000.0) as f32).sum::<f32>() / 1000.0;
+        assert!((mean - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn fee_rate_by_position_and_crossing() {
+        assert_eq!(fee_rate(true, false, 0.01, 0.02, 0.05), 0.01);
+        assert_eq!(fee_rate(false, false, 0.01, 0.02, 0.05), 0.02);
+        assert!((fee_rate(false, true, 0.01, 0.02, 0.05) - 0.07).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fee_only_on_active_links_below_100() {
+        let c = vec![s(FREQ_GREEN, 50)];
+        // Rate 0.1 → quota 5.
+        assert!(network_fee(&c, Some(FREQ_GREEN), false, 50.0, 0.1, 0.0, 0.0).absorbed.is_empty());
+        assert!(network_fee(&c, Some(FREQ_GREEN), true, 100.0, 0.1, 0.0, 0.0).absorbed.is_empty());
+        assert!(network_fee(&c, None, true, 50.0, 0.1, 0.0, 0.0).absorbed.is_empty());
+        let f = network_fee(&c, Some(FREQ_GREEN), true, 50.0, 0.1, 0.0, 0.99);
+        assert_eq!(f.absorbed, vec![s(FREQ_GREEN, 5)]);
+        assert_eq!(f.remaining, vec![s(FREQ_GREEN, 45)]);
+        assert!((f.new_charge - 51.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn fee_best_efficiency_first_and_complements_pass_free() {
+        // Green tunnel: Magenta is the complement (0), Blue 0.25, Cyan 0.75.
+        let c = vec![s(FREQ_MAGENTA, 40), s(FREQ_BLUE, 5), s(FREQ_CYAN, 5)];
+        let f = network_fee(&c, Some(FREQ_GREEN), true, 50.0, 0.2, 0.0, 0.99);
+        // Quota 10: 5 Cyan (0.75 each), then 5 Blue (0.25 each); no Magenta.
+        assert_eq!(f.absorbed, wave::normalize(&[s(FREQ_BLUE, 5), s(FREQ_CYAN, 5)]));
+        assert!((f.new_charge - (50.0 + (5.0 * 0.75 + 5.0 * 0.25) / 5.0)).abs() < 1e-4);
+        assert_eq!(rules_count(&f.remaining, FREQ_MAGENTA), 40);
+        let f = network_fee(&[s(FREQ_MAGENTA, 40)], Some(FREQ_GREEN), true, 50.0, 1.0, 0.0, 0.0);
+        assert!(f.absorbed.is_empty());
+    }
+
+    #[test]
+    fn fee_stops_when_the_deficit_is_covered() {
+        // 99.5 needs 0.5 points: 3 Green packets reach 100.6 → capped at 100.
+        let f = network_fee(&[s(FREQ_GREEN, 50)], Some(FREQ_GREEN), true, 99.5, 1.0, 0.0, 0.0);
+        assert_eq!(wave::total(&f.absorbed), 3);
+        assert_eq!(f.new_charge, 100.0);
+    }
+
+    #[test]
+    fn maintenance_charge_takes_any_non_complement() {
+        // Active Green link at 90 needs 10 points = 50 packets at e = 1.
+        let c = vec![s(FREQ_RED, 100), s(FREQ_MAGENTA, 30)];
+        let f = direct_charge(&c, Some(FREQ_GREEN), true, 90.0, 0.0);
+        // Red is 0.25: 200 packets would be needed; only 100 → +5.
+        assert_eq!(f.absorbed, vec![s(FREQ_RED, 100)]);
+        assert!((f.new_charge - 95.0).abs() < 1e-3);
+        assert_eq!(f.remaining, vec![s(FREQ_MAGENTA, 30)]);
+        // Growth refuses off-color.
+        let g = direct_charge(&c, Some(FREQ_GREEN), false, 30.0, 0.0);
+        assert!(g.absorbed.is_empty());
+        // Maintenance stops at 100.
+        let f = direct_charge(&[s(FREQ_GREEN, 100)], Some(FREQ_GREEN), true, 90.0, 0.0);
+        assert_eq!(wave::total(&f.absorbed), 50);
+        assert_eq!(f.new_charge, 100.0);
+    }
+
+    fn rules_count(c: &[Sample], f: f32) -> u32 {
+        count_of(c, f)
     }
 
     #[test]

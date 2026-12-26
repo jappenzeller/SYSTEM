@@ -33,6 +33,18 @@ public sealed class Miner
     MiningSession? _session;
     double _sessionSeenAt;
     bool _idleLogged;
+
+    // M1a keeper (QAI by default, spawns with --Keeper).
+    bool _testShipDone;
+    uint? _keepTarget;
+    bool _keepCharging;
+    bool _keepStopSent;
+    double _keepRetryAt;
+    // Time split, seconds: mining (mining or walking to a source), storing, charging (keeper), idle.
+    readonly double[] _split = new double[4];
+    readonly double[] _splitWindow = new double[4];
+    double _splitLoggedAt = Now;
+    const double SplitLogEvery = 600;
     readonly Dictionary<ulong, double> _skip = new();
     readonly Storer _storer;
 
@@ -65,6 +77,16 @@ public sealed class Miner
             else _log($"travel({SpireName(spireId)}) committed.");
         };
 
+        conn.Reducers.OnChargeTunnel += (ctx, spireId) =>
+        {
+            if (ctx.Event.CallerIdentity != _me || !_keepCharging) return;
+            if (ctx.Event.Status is Status.Failed(var r))
+            {
+                _keepCharging = false;
+                _keepRetryAt = Now + 30;
+                _log($"Keeper: charge_tunnel({SpireName(spireId)}) failed: {r}; retrying in 30 s.");
+            }
+        };
         conn.Reducers.OnChooseStartingCrystal += (ctx, f) =>
         {
             if (ctx.Event.CallerIdentity != _me) return;
@@ -151,6 +173,16 @@ public sealed class Miner
 
         if (_config.TestTravel && !_traveled && TestTravelStep(walker, dt)) return;
 
+        if (_config.TestShipTo > 0 && !_testShipDone && _conn.Db.StorageDevice.Owner.Find(_me) is StorageDevice td)
+        {
+            _testShipDone = true;
+            var comp = new List<WaveSample> { new(_crystal, 1f, 0f, _config.TestShipCount) };
+            _log($"TestShipTo: send_from_storage(device {td.DeviceId}, {Frequencies.Describe(comp)}, {SpireName(_config.TestShipTo)}); tunnel {TunnelText(_config.TestShipTo)}.");
+            _conn.Reducers.SendFromStorage(td.DeviceId, comp, new DeviceTarget.Tunnel(_config.TestShipTo));
+        }
+
+        if (_config.IsKeeper && KeeperStep(walker, dt)) { Account(2, dt); return; }
+
         // Session start and end.
         var session = _conn.Db.MiningSession.Miner.Find(_me);
         if (session is not null && _session is null)
@@ -172,6 +204,7 @@ public sealed class Miner
             {
                 walker.StepAway(Pos(s.ToPosition), _config.WalkSpeed, dt);
             }
+            Account(0, dt);
             return; // stay put while mining
         }
 
@@ -179,12 +212,14 @@ public sealed class Miner
         if (inv is not null && (inv.TotalPackets + inv.ReservedPackets >= InventoryCap || _storer.WantsStoreNow(inv) || _storer.Busy))
         {
             // Store (slice 5b: a stream), then mine again.
-            if (_storer.Update(walker, dt, inv)) return;
+            if (_storer.Update(walker, dt, inv)) { Account(1, dt); return; }
             if (!_idleLogged) _log($"Inventory full ({InventoryText()}); idling.");
             _idleLogged = true;
+            Account(3, dt);
             return;
         }
         _idleLogged = false;
+        Account(0, dt);
 
         if (_startPending && Now - _startSentAt < 5) return;
         _startPending = false;
@@ -210,6 +245,88 @@ public sealed class Miner
             walker.StepToward(at, _config.WalkSpeed, dt);
         }
     }
+
+    /// <summary>Adds dt to a time-split bucket; logs the split every 10 min.</summary>
+    void Account(int bucket, float dt)
+    {
+        _split[bucket] += dt;
+        _splitWindow[bucket] += dt;
+        if (Now - _splitLoggedAt < SplitLogEvery) return;
+        _splitLoggedAt = Now;
+        string Pct(double[] a, int i) => $"{100 * a[i] / Math.Max(1e-6, a.Sum()):F0}%";
+        _log($"Time split, last 10 min: mining {Pct(_splitWindow, 0)}, storing {Pct(_splitWindow, 1)}, charging {Pct(_splitWindow, 2)}, idle {Pct(_splitWindow, 3)}; since start ({_split.Sum() / 60:F0} min): mining {Pct(_split, 0)}, storing {Pct(_split, 1)}, charging {Pct(_split, 2)}, idle {Pct(_split, 3)}.");
+        Array.Clear(_splitWindow);
+    }
+
+    /// <summary>
+    /// M1a keeper: if an Active link on the bot's world is below the tuning's keeper_threshold,
+    /// charge the lowest one: from the inventory first (walk under it, charge_tunnel), else by
+    /// shipping from storage (the bot keeps mining meanwhile). True while the keeper is in
+    /// control (walking to a link or waiting for its charge to come back).
+    /// </summary>
+    bool KeeperStep(SphereWalker walker, float dt)
+    {
+        if (_keepCharging)
+        {
+            bool busy = _conn.Db.OutboundStream.Owner.Find(_me) is not null
+                || _conn.Db.NetworkTransfer.Owner.Filter(_me).Any(t => t.Kind == TransferKind.Charge && t.DeviceId is null);
+            if (busy) return true;
+            _keepCharging = false;
+            _log($"Keeper: charge of {SpireName(_keepTarget ?? 0)} done; tunnel {TunnelText(_keepTarget ?? 0)}. Inventory {InventoryText()}.");
+            _keepTarget = null;
+        }
+        var world = BotWorld.Current(_conn, _me);
+        if (world is null) return false;
+        float threshold = _storer.KeeperThreshold, w3 = _storer.W3;
+        var low = _conn.Db.Spire.WorldId.Filter(world.WorldId)
+            .Select(s => (s, t: _conn.Db.Tunnel.SpireId.Find(s.SpireId)))
+            .Where(x => x.t is not null && x.t.Status == TunnelStatus.Active && x.t.Charge < threshold && BotWorld.TunnelFrequency(x.s.Direction) is not null)
+            .OrderBy(x => x.t!.Charge)
+            .ToList();
+        if (low.Count == 0)
+        {
+            if (_keepTarget is not null) _log("Keeper: every link is above the threshold again.");
+            _keepTarget = null;
+            _keepStopSent = false;
+            return false;
+        }
+        var (link, tn) = low.FirstOrDefault(x => x.s.SpireId == _keepTarget) is var cur && cur.s is not null ? cur : low[0];
+        var f = BotWorld.TunnelFrequency(link.Direction);
+        var inv = _conn.Db.Inventory.Owner.Find(_me);
+        uint useful = inv is null ? 0 : (uint)inv.Composition.Where(w => Frequencies.Efficiency(w.Frequency, f, w3) > 0f).Sum(w => (long)w.Count);
+        float best = inv is null ? 0f : inv.Composition.Where(w => w.Count > 0).Select(w => Frequencies.Efficiency(w.Frequency, f, w3)).DefaultIfEmpty(0f).Max();
+        uint need = best > 0 ? (uint)MathF.Ceiling((100f - tn!.Charge) * 5f / best) : uint.MaxValue;
+        bool canWalkCharge = inv is not null && inv.ReservedPackets == 0 && useful >= Math.Min(100u, need)
+            && Now >= _keepRetryAt && _conn.Db.OutboundStream.Owner.Find(_me) is null;
+        if (canWalkCharge)
+        {
+            if (_keepTarget != link.SpireId)
+                _log($"Keeper: {SpireName(link.SpireId)} at {tn!.Charge:F1} is below {threshold:F0}; walking under it to charge from the inventory ({InventoryText()}).");
+            _keepTarget = link.SpireId;
+            if (_conn.Db.MiningSession.Miner.Find(_me) is not null && !_keepStopSent)
+            {
+                _keepStopSent = true;
+                _conn.Reducers.StopMining();
+            }
+            var anchor = BotWorld.Anchor(link);
+            if (Vector3.Distance(walker.Position, anchor) > BotWorld.UseRange)
+            {
+                walker.StepToward(anchor, _config.WalkSpeed, dt);
+                return true;
+            }
+            _keepCharging = true;
+            _keepStopSent = false;
+            _log($"Keeper: calling charge_tunnel({SpireName(link.SpireId)}); tunnel {TunnelText(link.SpireId)}.");
+            _conn.Reducers.ChargeTunnel(link.SpireId);
+            return true;
+        }
+        // From storage, while the bot keeps mining.
+        if (_conn.Db.StorageDevice.Owner.Find(_me) is StorageDevice d && _storer.CanShip(d) && Total(d.Reserved) == 0)
+            _storer.ShipFromStorage(d, true, link.SpireId);
+        return false;
+    }
+
+    static uint Total(List<WaveSample> c) => (uint)c.Sum(w => (long)w.Count);
 
     bool Matches(Source s) => s.Composition.Any(w => w.Count > 0 && Frequencies.SameMode(w.Frequency, _crystal));
 

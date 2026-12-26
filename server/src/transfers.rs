@@ -37,15 +37,18 @@
 //! needs the world of every waypoint, so transfers moved to the new `network_transfer` table.
 //! The slice 4 `transfer` and `transfer_step` tables are kept unchanged and unused.
 
+use spacetimedb::rand::Rng;
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, SpacetimeType, Table, Timestamp};
 
 use crate::geom::V3;
+use crate::living::{self, inventory_room};
+use crate::living_rules;
 use crate::mining::{inventory, Inventory};
 use crate::sources::WaveSample;
 use crate::packet_path::{self as path, PULSE_SHORT_MS, STREAM_PACKETS_PER_PULSE};
 use crate::transfer_rules::{self as rules, Node};
 use crate::wave::{self, Sample};
-use crate::world::{self as worlds, spire, tunnel, world, Spire, Tunnel, TunnelStatus};
+use crate::world::{self as worlds, spire, tunnel, world, Spire, TunnelStatus};
 use crate::world_rules;
 use crate::{player, Vec3};
 
@@ -171,6 +174,30 @@ pub struct StreamPulse {
     #[auto_inc]
     pub scheduled_id: u64,
     pub scheduled_at: ScheduleAt,
+}
+
+/// M1a: where a device stream goes: another device of the same owner, or a tunnel (charge).
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceTarget {
+    Device(u64),
+    Tunnel(u32),
+}
+
+/// M1a: a storage device sending (`send_from_storage`): what is still to leave, up to
+/// `device_stream_per_pulse` packets per pulse. One per device. The packets left the device's
+/// `composition` into its `reserved` when the stream started.
+#[spacetimedb::table(accessor = device_stream, public)]
+pub struct DeviceStream {
+    #[primary_key]
+    pub device_id: u64,
+    #[index(btree)]
+    pub owner: Identity,
+    pub target: DeviceTarget,
+    /// Packets not yet emitted, normalized.
+    pub remaining: Vec<WaveSample>,
+    pub total_packets: u32,
+    pub transfers_emitted: u32,
+    pub created_at: Timestamp,
 }
 
 // ---- Helpers --------------------------------------------------------------------------
@@ -418,10 +445,17 @@ pub fn charge_tunnel(ctx: &ReducerContext, spire_id: u32) -> Result<(), String> 
     }
     let inv = ctx.db.inventory().owner().find(sender).ok_or("You have no inventory")?;
     let have = to_samples(&inv.composition);
-    let send: Vec<Sample> = have.iter().filter(|x| wave::same_mode(x.frequency, freq)).copied().collect();
+    // M1a: send what the tunnel would take now (growth: matching only; an Active link: any
+    // non-complement, best efficiency first). Leftovers still return.
+    let active = t.status == TunnelStatus::Active;
+    let send = rules::direct_charge(&have, Some(freq), active, t.charge, living::tuning(ctx).harmonic_w3).absorbed;
     let n = wave::total(&send);
     if n == 0 {
-        return Err(format!("You have no packets of the {:?} tunnel's color", s.direction));
+        return Err(if active {
+            format!("You have no packets that can charge the {:?} link (complements can't)", s.direction)
+        } else {
+            format!("You have no packets of the {:?} tunnel's color (a tunnel that isn't Active takes its own color only)", s.direction)
+        });
     }
     let inv_after = rules::subtract(&have, &send)?;
     let total_after = wave::total(&inv_after);
@@ -470,6 +504,10 @@ fn start_stream(ctx: &ReducerContext, owner: Identity, kind: TransferKind, devic
         transfers_emitted: 0,
         created_at: ctx.timestamp,
     });
+    ensure_pulse(ctx);
+}
+
+fn ensure_pulse(ctx: &ReducerContext) {
     if ctx.db.stream_pulse().count() == 0 {
         schedule_pulse(ctx);
     }
@@ -527,11 +565,23 @@ pub fn pulse_streams(ctx: &ReducerContext, _pulse: StreamPulse) {
     let emit_ms = ms_of(ctx.timestamp) / PULSE_SHORT_MS * PULSE_SHORT_MS;
     let mut streams: Vec<OutboundStream> = ctx.db.outbound_stream().iter().collect();
     streams.sort_by_key(|s| s.created_at);
-    let g = if streams.iter().any(|s| s.kind == TransferKind::Storage) { Some(Graph::build(ctx)) } else { None };
+    let mut device_streams: Vec<DeviceStream> = ctx.db.device_stream().iter().collect();
+    device_streams.sort_by_key(|s| s.created_at);
+    let g = if streams.iter().any(|s| s.kind == TransferKind::Storage) || !device_streams.is_empty() {
+        Some(Graph::build(ctx))
+    } else {
+        None
+    };
     for st in streams {
         emit_from(ctx, st, g.as_ref(), emit_ms);
     }
-    if ctx.db.outbound_stream().count() > 0 {
+    let per_pulse = living::tuning(ctx).device_stream_per_pulse.max(1);
+    if let Some(g) = g.as_ref() {
+        for ds in device_streams {
+            emit_from_device(ctx, ds, g, emit_ms, per_pulse);
+        }
+    }
+    if ctx.db.outbound_stream().count() + ctx.db.device_stream().count() > 0 {
         schedule_pulse(ctx);
     }
 }
@@ -683,7 +733,14 @@ fn at_node(ctx: &ReducerContext, t: NetworkTransfer) {
     let spire_id = t.route[i - 1];
     let late_ms = (ctx.timestamp.to_micros_since_unix_epoch() - t.arrival_times[i].to_micros_since_unix_epoch()) / 1000;
     let comp = to_samples(&t.composition);
-    let absorbed = absorb_at(ctx, spire_id, &comp, t.transfer_id, late_ms);
+    // A Charge transfer's target is the middle of its route (player: the only node; device:
+    // route out, target, route back). Every other node takes the network fee.
+    let mode = if t.kind == TransferKind::Charge && i - 1 == (t.route.len() - 1) / 2 {
+        Absorb::Direct
+    } else {
+        Absorb::Fee { first_node: i == 1, crossed: t.waypoint_worlds[i] != t.waypoint_worlds[i - 1] }
+    };
+    let absorbed = absorb_at(ctx, spire_id, &comp, t.transfer_id, late_ms, mode);
     if !absorbed.is_empty() {
         release_reservation(ctx, &t, &absorbed);
     }
@@ -703,33 +760,53 @@ fn at_node(ctx: &ReducerContext, t: NetworkTransfer) {
     schedule_step(ctx, id, next_at);
 }
 
-/// The network fee at one sphere: runs `network_fee` against its tunnel, updates the tunnel
-/// (charge, `Inactive` → `Charging`, activation at 100), and returns the absorbed packets.
-fn absorb_at(ctx: &ReducerContext, spire_id: u32, comp: &[Sample], transfer_id: u64, late_ms: i64) -> Vec<Sample> {
+/// What a node does to a transfer reaching it.
+#[derive(Clone, Copy, Debug)]
+enum Absorb {
+    /// The network fee (M1a), at a node that isn't a Charge transfer's target.
+    Fee { first_node: bool, crossed: bool },
+    /// Direct charging, at a Charge transfer's target.
+    Direct,
+}
+
+/// One node: runs `network_fee` or `direct_charge` against its tunnel, writes the charge
+/// through `world::set_charge` (both ends of a link; `Inactive` → `Charging` on growth;
+/// activation at 100), and returns the absorbed packets.
+fn absorb_at(ctx: &ReducerContext, spire_id: u32, comp: &[Sample], transfer_id: u64, late_ms: i64, mode: Absorb) -> Vec<Sample> {
     let (Some(s), Some(tn)) = (ctx.db.spire().spire_id().find(spire_id), ctx.db.tunnel().spire_id().find(spire_id)) else {
         log::warn!("transfer {transfer_id}: spire or tunnel {spire_id} missing; no fee");
         return Vec::new();
     };
-    let fee = rules::network_fee(comp, s.direction.tunnel_frequency(), tn.charge);
+    let tuning = living::tuning(ctx);
+    let active = tn.status == TunnelStatus::Active;
+    let freq = s.direction.tunnel_frequency();
+    let (fee, what) = match mode {
+        Absorb::Fee { first_node, crossed } => {
+            let rate = rules::fee_rate(first_node, crossed, tuning.fee_first_node, tuning.fee_later_node, tuning.fee_world_crossing);
+            let draw: f32 = ctx.rng().gen_range(0.0..1.0);
+            (rules::network_fee(comp, freq, active, tn.charge, rate, tuning.harmonic_w3, draw), format!("fee (rate {rate:.2})"))
+        }
+        Absorb::Direct => (rules::direct_charge(comp, freq, active, tn.charge, tuning.harmonic_w3), "direct charge".to_string()),
+    };
     let before = tn.charge;
     if fee.absorbed.is_empty() {
         log::info!(
-            "transfer {transfer_id}: at {} (+{late_ms} ms), fee 0; tunnel {before:.1} ({:?})",
+            "transfer {transfer_id}: at {} (+{late_ms} ms), {what}: 0 taken; tunnel {before:.2} ({:?})",
             spire_label(ctx, spire_id),
             tn.status
         );
         return fee.absorbed;
     }
     let status = if tn.status == TunnelStatus::Inactive { TunnelStatus::Charging } else { tn.status };
-    ctx.db.tunnel().spire_id().update(Tunnel { charge: fee.new_charge, status, ..tn });
+    worlds::set_charge(ctx, spire_id, fee.new_charge, Some(status));
     log::info!(
-        "transfer {transfer_id}: at {} (+{late_ms} ms), fee {} absorbed; tunnel {before:.1} → {:.1} ({status:?}); {} continues",
+        "transfer {transfer_id}: at {} (+{late_ms} ms), {what}: {} taken; tunnel {before:.2} → {:.2} ({status:?}); {} continues",
         spire_label(ctx, spire_id),
         wave::describe(&fee.absorbed),
         fee.new_charge,
         if fee.remaining.is_empty() { "nothing".to_string() } else { wave::describe(&fee.remaining) }
     );
-    if fee.new_charge >= rules::CHARGE_MAX {
+    if fee.new_charge >= rules::CHARGE_MAX && !active {
         worlds::activate_tunnel(ctx, spire_id);
     }
     fee.absorbed
@@ -743,11 +820,19 @@ fn release_reservation(ctx: &ReducerContext, t: &NetworkTransfer, absorbed: &[Sa
             let reserved = shrink(&to_samples(&d.reserved), absorbed);
             ctx.db.storage_device().device_id().update(StorageDevice { reserved: to_wave(&reserved), ..d });
         }
-        TransferKind::Charge => {
-            let Some(inv) = ctx.db.inventory().owner().find(t.owner) else { return };
-            let n = wave::total(absorbed);
-            ctx.db.inventory().owner().update(Inventory { reserved_packets: inv.reserved_packets.saturating_sub(n), ..inv });
-        }
+        TransferKind::Charge => match t.device_id {
+            // From a device: the source device holds the packets as reserved until they return.
+            Some(id) => {
+                let Some(d) = ctx.db.storage_device().device_id().find(id) else { return };
+                let reserved = shrink(&to_samples(&d.reserved), absorbed);
+                ctx.db.storage_device().device_id().update(StorageDevice { reserved: to_wave(&reserved), ..d });
+            }
+            None => {
+                let Some(inv) = ctx.db.inventory().owner().find(t.owner) else { return };
+                let n = wave::total(absorbed);
+                ctx.db.inventory().owner().update(Inventory { reserved_packets: inv.reserved_packets.saturating_sub(n), ..inv });
+            }
+        },
     }
 }
 
@@ -796,6 +881,27 @@ fn deliver(ctx: &ReducerContext, t: NetworkTransfer, late_ms: i64) {
 fn return_leftovers(ctx: &ReducerContext, t: NetworkTransfer, late_ms: i64) {
     let comp = to_samples(&t.composition);
     let n = wave::total(&comp);
+    if let Some(id) = t.device_id {
+        // From a device: back into it (the packets were held as reserved there).
+        match ctx.db.storage_device().device_id().find(id) {
+            Some(d) => {
+                let reserved = shrink(&to_samples(&d.reserved), &comp);
+                let mut landed = to_samples(&d.composition);
+                landed.extend(comp.iter().copied());
+                let landed = wave::normalize(&landed);
+                log::info!(
+                    "charge: transfer {} returned {} to device {id} (+{late_ms} ms); device holds {}",
+                    t.transfer_id,
+                    if n == 0 { "nothing".to_string() } else { wave::describe(&comp) },
+                    wave::describe(&landed)
+                );
+                ctx.db.storage_device().device_id().update(StorageDevice { composition: to_wave(&landed), reserved: to_wave(&reserved), ..d });
+            }
+            None => log::error!("charge: transfer {} device {id} not found; {} lost", t.transfer_id, wave::describe(&comp)),
+        }
+        ctx.db.network_transfer().transfer_id().delete(t.transfer_id);
+        return;
+    }
     match ctx.db.inventory().owner().find(t.owner) {
         Some(inv) => {
             let mut merged = to_samples(&inv.composition);
@@ -819,4 +925,405 @@ fn return_leftovers(ctx: &ReducerContext, t: NetworkTransfer, late_ms: i64) {
         None => log::error!("charge: transfer {} owner has no inventory; {} lost", t.transfer_id, wave::describe(&comp)),
     }
     ctx.db.network_transfer().transfer_id().delete(t.transfer_id);
+}
+
+// ---- Storage as a sender (M1a) --------------------------------------------------------
+
+/// Node index of a spire in the graph.
+fn node_of(g: &Graph, spire_id: u32) -> Option<usize> {
+    g.spires.iter().position(|s| s.spire_id == spire_id)
+}
+
+/// Route and waypoints of one device-stream transfer, or why there is none.
+#[allow(clippy::type_complexity)]
+fn device_plan(ctx: &ReducerContext, g: &Graph, src: &StorageDevice, target: DeviceTarget) -> Result<(Vec<u32>, Vec<(u32, Vec3)>), String> {
+    let from = g.nearest_on(src.world_id, arr(&src.position)).ok_or("the device's world has no spheres")?;
+    match target {
+        DeviceTarget::Device(id) => {
+            let d = ctx.db.storage_device().device_id().find(id).ok_or("target device not found")?;
+            let to = g.nearest_on(d.world_id, arr(&d.position)).ok_or("the target's world has no spheres")?;
+            let p = rules::route(&g.nodes, &g.links, from, to).ok_or("no route to the target device")?;
+            let mut wp = vec![(src.world_id, src.position)];
+            wp.extend(p.iter().map(|&i| (g.spires[i].world_id, g.spires[i].sphere_position)));
+            wp.push((d.world_id, d.position));
+            Ok((p.iter().map(|&i| g.spires[i].spire_id).collect(), wp))
+        }
+        DeviceTarget::Tunnel(spire_id) => {
+            let to = node_of(g, spire_id).ok_or("no such spire")?;
+            let p = rules::route(&g.nodes, &g.links, from, to).ok_or("no route to the tunnel")?;
+            // Out to the target, then back the same way: the target is the middle of the route.
+            let mut full = p.clone();
+            full.extend(p[..p.len() - 1].iter().rev());
+            let mut wp = vec![(src.world_id, src.position)];
+            wp.extend(full.iter().map(|&i| (g.spires[i].world_id, g.spires[i].sphere_position)));
+            wp.push((src.world_id, src.position));
+            Ok((full.iter().map(|&i| g.spires[i].spire_id).collect(), wp))
+        }
+    }
+}
+
+/// M1a: starts a device stream of `composition` from the caller's device `device_id` to
+/// another device of theirs or to a tunnel (charged by the direct-charging rules at the
+/// target; leftovers return to the device). The owner can be anywhere. Up to
+/// `device_stream_per_pulse` packets leave per 2 s pulse, with the same routing, path and fee
+/// as player transfers.
+#[spacetimedb::reducer]
+pub fn send_from_storage(ctx: &ReducerContext, device_id: u64, composition: Vec<WaveSample>, target: DeviceTarget) -> Result<(), String> {
+    crate::admin::require_may_act(ctx)?;
+    let sender = ctx.sender();
+    let src = ctx.db.storage_device().device_id().find(device_id).ok_or_else(|| format!("No device {device_id}"))?;
+    if src.owner != sender {
+        return Err("That device isn't yours".into());
+    }
+    if ctx.db.device_stream().device_id().find(device_id).is_some() {
+        return Err("That device is already sending (cancel its stream first)".into());
+    }
+    let send = wave::normalize(&to_samples(&composition));
+    let n = wave::total(&send);
+    if n == 0 {
+        return Err("Nothing to send".into());
+    }
+    let after = rules::subtract(&to_samples(&src.composition), &send).map_err(|e| format!("Can't send: {e}"))?;
+    let w3 = living::tuning(ctx).harmonic_w3;
+    match target {
+        DeviceTarget::Device(id) => {
+            if id == device_id {
+                return Err("A device can't send to itself".into());
+            }
+            let d = ctx.db.storage_device().device_id().find(id).ok_or_else(|| format!("No device {id}"))?;
+            if d.owner != sender {
+                return Err("You can only send to your own devices (trade comes later)".into());
+            }
+            rules::fits_capacity(&to_samples(&d.composition), &to_samples(&d.reserved), &send).map_err(|e| format!("Can't send: {e}"))?;
+        }
+        DeviceTarget::Tunnel(spire_id) => {
+            let s = ctx.db.spire().spire_id().find(spire_id).ok_or_else(|| format!("No spire {spire_id}"))?;
+            let t = ctx.db.tunnel().spire_id().find(spire_id).ok_or("No tunnel row")?;
+            let freq = s.direction.tunnel_frequency().ok_or("White tunnels can't be charged yet")?;
+            if t.charge >= rules::CHARGE_MAX {
+                return Err(format!("The {:?} tunnel is already full", s.direction));
+            }
+            let useful = rules::direct_charge(&send, Some(freq), t.status == TunnelStatus::Active, t.charge, w3).absorbed;
+            if useful.is_empty() {
+                return Err(if t.status == TunnelStatus::Active {
+                    "None of these packets can charge that link (complements can't)".into()
+                } else {
+                    "A tunnel that isn't Active takes its own color only".into()
+                });
+            }
+        }
+    }
+    let g = Graph::build(ctx);
+    device_plan(ctx, &g, &src, target).map_err(|e| format!("Can't send: {e}"))?;
+
+    let mut reserved = to_samples(&src.reserved);
+    reserved.extend(send.iter().copied());
+    ctx.db.storage_device().device_id().update(StorageDevice { composition: to_wave(&after), reserved: to_wave(&wave::normalize(&reserved)), ..src });
+    if let DeviceTarget::Device(id) = target {
+        if let Some(d) = ctx.db.storage_device().device_id().find(id) {
+            let mut r = to_samples(&d.reserved);
+            r.extend(send.iter().copied());
+            ctx.db.storage_device().device_id().update(StorageDevice { reserved: to_wave(&wave::normalize(&r)), ..d });
+        }
+    }
+    ctx.db.device_stream().insert(DeviceStream {
+        device_id,
+        owner: sender,
+        target,
+        remaining: to_wave(&send),
+        total_packets: n,
+        transfers_emitted: 0,
+        created_at: ctx.timestamp,
+    });
+    ensure_pulse(ctx);
+    log::info!(
+        "device stream: {} started device {device_id} → {} with {}",
+        name_of(ctx, sender),
+        target_label(ctx, target),
+        wave::describe(&send)
+    );
+    Ok(())
+}
+
+/// M1a: stops a device stream: what hasn't left returns to the device. Transfers already
+/// emitted complete.
+#[spacetimedb::reducer]
+pub fn cancel_device_stream(ctx: &ReducerContext, device_id: u64) -> Result<(), String> {
+    let ds = ctx.db.device_stream().device_id().find(device_id).ok_or("That device has no stream")?;
+    if ds.owner != ctx.sender() {
+        return Err("That device isn't yours".into());
+    }
+    end_device_stream(ctx, ds, "cancelled");
+    Ok(())
+}
+
+fn target_label(ctx: &ReducerContext, target: DeviceTarget) -> String {
+    match target {
+        DeviceTarget::Device(id) => format!("device {id}"),
+        DeviceTarget::Tunnel(spire_id) => spire_label(ctx, spire_id),
+    }
+}
+
+/// Ends a device stream: the remaining packets go back from `reserved` into `composition`;
+/// a device target's reservation for them is released.
+fn end_device_stream(ctx: &ReducerContext, ds: DeviceStream, reason: &str) {
+    let rest = to_samples(&ds.remaining);
+    let n = wave::total(&rest);
+    if n > 0 {
+        if let Some(d) = ctx.db.storage_device().device_id().find(ds.device_id) {
+            let reserved = shrink(&to_samples(&d.reserved), &rest);
+            let mut landed = to_samples(&d.composition);
+            landed.extend(rest.iter().copied());
+            ctx.db.storage_device().device_id().update(StorageDevice {
+                composition: to_wave(&wave::normalize(&landed)),
+                reserved: to_wave(&reserved),
+                ..d
+            });
+        }
+        release_target(ctx, ds.target, &rest);
+    }
+    log::info!(
+        "device stream: device {} → {} {reason} after {} transfers ({} of {} sent); {} back in the device",
+        ds.device_id,
+        target_label(ctx, ds.target),
+        ds.transfers_emitted,
+        ds.total_packets - n,
+        ds.total_packets,
+        if n == 0 { "nothing".to_string() } else { wave::describe(&rest) }
+    );
+    ctx.db.device_stream().device_id().delete(ds.device_id);
+}
+
+/// Releases a device target's reservation for `packets`.
+fn release_target(ctx: &ReducerContext, target: DeviceTarget, packets: &[Sample]) {
+    if let DeviceTarget::Device(id) = target {
+        if let Some(d) = ctx.db.storage_device().device_id().find(id) {
+            let reserved = shrink(&to_samples(&d.reserved), packets);
+            ctx.db.storage_device().device_id().update(StorageDevice { reserved: to_wave(&reserved), ..d });
+        }
+    }
+}
+
+fn emit_from_device(ctx: &ReducerContext, ds: DeviceStream, g: &Graph, emit_ms: u64, per_pulse: u32) {
+    let Some(src) = ctx.db.storage_device().device_id().find(ds.device_id) else {
+        log::warn!("device stream: device {} not found; stream dropped", ds.device_id);
+        release_target(ctx, ds.target, &to_samples(&ds.remaining));
+        ctx.db.device_stream().device_id().delete(ds.device_id);
+        return;
+    };
+    if let DeviceTarget::Tunnel(spire_id) = ds.target {
+        if ctx.db.tunnel().spire_id().find(spire_id).is_none_or(|t| t.charge >= rules::CHARGE_MAX) {
+            return end_device_stream(ctx, ds, "stopped (tunnel full)");
+        }
+    }
+    let (route, waypoints) = match device_plan(ctx, g, &src, ds.target) {
+        Ok(x) => x,
+        Err(e) => return end_device_stream(ctx, ds, &format!("stopped ({e})")),
+    };
+    let (batch, rest) = path::stream_batch(&to_samples(&ds.remaining), per_pulse);
+    let n = wave::total(&batch);
+    if n == 0 {
+        return end_device_stream(ctx, ds, "finished");
+    }
+    let (kind, device_id) = match ds.target {
+        DeviceTarget::Device(id) => {
+            // These packets left the source: its reservation for them is released.
+            let reserved = shrink(&to_samples(&src.reserved), &batch);
+            ctx.db.storage_device().device_id().update(StorageDevice { reserved: to_wave(&reserved), ..src });
+            (TransferKind::Storage, Some(id))
+        }
+        // Held as reserved at the source until the leftovers return.
+        DeviceTarget::Tunnel(_) => (TransferKind::Charge, Some(ds.device_id)),
+    };
+    let t = launch(ctx, ds.owner, kind, device_id, &batch, route, waypoints, emit_ms);
+    let k = ds.transfers_emitted + 1;
+    log::info!(
+        "device stream: device {} emitted transfer {} (#{k}, {}) → {}, route {}",
+        ds.device_id,
+        t.transfer_id,
+        wave::describe(&batch),
+        target_label(ctx, ds.target),
+        route_label(ctx, &t.route)
+    );
+    if rest.is_empty() {
+        let done = DeviceStream { remaining: Vec::new(), transfers_emitted: k, ..ds };
+        end_device_stream(ctx, done, "finished");
+    } else {
+        ctx.db.device_stream().device_id().update(DeviceStream { remaining: to_wave(&rest), transfers_emitted: k, ..ds });
+    }
+}
+
+// ---- Collapse (M1a; called from `living::collapse`) -----------------------------------
+
+/// What `collapse_traffic` ended, and the refunds still to apply (after devices and players
+/// have moved).
+#[derive(Default)]
+pub struct CollapseTraffic {
+    pub streams: u32,
+    pub transfers: u32,
+    pub lost: u32,
+    pub refunds: Vec<(Identity, Vec<Sample>)>,
+}
+
+fn on_world(ctx: &ReducerContext, spire_id: u32, world_id: u32) -> bool {
+    ctx.db.spire().spire_id().find(spire_id).is_some_and(|s| s.world_id == world_id)
+}
+
+fn device_on(ctx: &ReducerContext, device_id: Option<u64>, world_id: u32) -> bool {
+    device_id.and_then(|id| ctx.db.storage_device().device_id().find(id)).is_some_and(|d| d.world_id == world_id)
+}
+
+/// Ends the streams and transfers that touch `world_id`, releasing their reservations.
+/// Device streams from a device on the world return to it without penalty (the device's own
+/// penalty follows). Everything else loses `penalty` and is returned as refunds.
+pub fn collapse_traffic(ctx: &ReducerContext, world_id: u32, penalty: f32) -> CollapseTraffic {
+    let mut c = CollapseTraffic::default();
+    let Some(w) = ctx.db.world().world_id().find(world_id) else { return c };
+    let coords = w.coords();
+    let refund = |c: &mut CollapseTraffic, owner: Identity, packets: &[Sample]| {
+        let (kept, lost) = living_rules::apply_penalty(packets, penalty);
+        c.lost += wave::total(&lost);
+        if !kept.is_empty() {
+            c.refunds.push((owner, kept));
+        }
+    };
+
+    // Device streams.
+    let streams: Vec<DeviceStream> = ctx.db.device_stream().iter().collect();
+    for ds in streams {
+        let from_here = device_on(ctx, Some(ds.device_id), world_id);
+        let to_here = match ds.target {
+            DeviceTarget::Device(id) => device_on(ctx, Some(id), world_id),
+            DeviceTarget::Tunnel(spire_id) => on_world(ctx, spire_id, world_id),
+        };
+        if from_here {
+            end_device_stream(ctx, ds, "stopped (its world collapsed)");
+            c.streams += 1;
+        } else if to_here {
+            let rest = to_samples(&ds.remaining);
+            if let Some(d) = ctx.db.storage_device().device_id().find(ds.device_id) {
+                let reserved = shrink(&to_samples(&d.reserved), &rest);
+                ctx.db.storage_device().device_id().update(StorageDevice { reserved: to_wave(&reserved), ..d });
+            }
+            release_target(ctx, ds.target, &rest);
+            refund(&mut c, ds.owner, &rest);
+            log::info!("device stream: device {} → {} stopped (target's world collapsed)", ds.device_id, target_label(ctx, ds.target));
+            ctx.db.device_stream().device_id().delete(ds.device_id);
+            c.streams += 1;
+        }
+    }
+
+    // Player streams.
+    let streams: Vec<OutboundStream> = ctx.db.outbound_stream().iter().collect();
+    for st in streams {
+        let owner_here = ctx.db.player().identity().find(st.owner).is_some_and(|p| p.world == coords);
+        let target_here = match st.kind {
+            TransferKind::Storage => device_on(ctx, st.device_id, world_id),
+            TransferKind::Charge => st.spire_id.is_some_and(|id| on_world(ctx, id, world_id)),
+        };
+        if !(owner_here || target_here) {
+            continue;
+        }
+        let rest = to_samples(&st.remaining);
+        let n = wave::total(&rest);
+        if let Some(inv) = ctx.db.inventory().owner().find(st.owner) {
+            ctx.db.inventory().owner().update(Inventory { reserved_packets: inv.reserved_packets.saturating_sub(n), ..inv });
+        }
+        if st.kind == TransferKind::Storage {
+            if let Some(d) = st.device_id.and_then(|id| ctx.db.storage_device().device_id().find(id)) {
+                let reserved = shrink(&to_samples(&d.reserved), &rest);
+                ctx.db.storage_device().device_id().update(StorageDevice { reserved: to_wave(&reserved), ..d });
+            }
+        }
+        refund(&mut c, st.owner, &rest);
+        log::info!("stream: {} stopped (world collapsed); {} refunded with the penalty", name_of(ctx, st.owner), wave::describe(&rest));
+        ctx.db.outbound_stream().owner().delete(st.owner);
+        c.streams += 1;
+    }
+
+    // Transfers whose remaining route touches the world.
+    let transfers: Vec<NetworkTransfer> = ctx
+        .db
+        .network_transfer()
+        .iter()
+        .filter(|t| well_formed(t) && t.waypoint_worlds[t.next_waypoint as usize - 1..].contains(&world_id))
+        .collect();
+    for t in transfers {
+        let comp = to_samples(&t.composition);
+        release_reservation(ctx, &t, &comp);
+        refund(&mut c, t.owner, &comp);
+        ctx.db.network_transfer().transfer_id().delete(t.transfer_id);
+        c.transfers += 1;
+    }
+    c
+}
+
+/// Counts from `move_devices_to`.
+pub struct MovedDevices {
+    pub devices: u32,
+    pub lost: u32,
+}
+
+/// Moves every device on `world_id` to `to_world` (near its north pole, like a new player),
+/// keeping its contents minus `penalty`; reservations are dropped.
+pub fn move_devices_to(ctx: &ReducerContext, world_id: u32, to_world: u32, penalty: f32) -> MovedDevices {
+    let mut m = MovedDevices { devices: 0, lost: 0 };
+    let devices: Vec<StorageDevice> = ctx.db.storage_device().world_id().filter(world_id).collect();
+    for d in devices {
+        let (kept, lost) = living_rules::apply_penalty(&to_samples(&d.composition), penalty);
+        m.lost += wave::total(&lost);
+        if !d.reserved.is_empty() {
+            log::warn!("collapse: device {} still had {} reserved; dropped", d.device_id, wave::describe(&to_samples(&d.reserved)));
+        }
+        let (position, _) = crate::spawn_pose(ctx);
+        log::info!(
+            "collapse: device {} of {} moved to world {to_world}: kept {}, lost {}",
+            d.device_id,
+            name_of(ctx, d.owner),
+            wave::describe(&kept),
+            wave::describe(&lost)
+        );
+        ctx.db.storage_device().device_id().update(StorageDevice {
+            world_id: to_world,
+            position,
+            composition: to_wave(&kept),
+            reserved: Vec::new(),
+            ..d
+        });
+        m.devices += 1;
+    }
+    m
+}
+
+/// Counts from `apply_refunds`.
+pub struct Refunded {
+    pub accepted: u32,
+    pub overflow: u32,
+}
+
+/// Refunds to each owner's device (capped by its capacity) or, with no device, to the
+/// inventory (capped by the 300 limit). Overflow is lost.
+pub fn apply_refunds(ctx: &ReducerContext, refunds: Vec<(Identity, Vec<Sample>)>) -> Refunded {
+    let mut r = Refunded { accepted: 0, overflow: 0 };
+    for (owner, packets) in refunds {
+        if let Some(d) = ctx.db.storage_device().owner().find(owner) {
+            let (acc, over) = living_rules::fit_device(&to_samples(&d.composition), &to_samples(&d.reserved), &packets);
+            r.accepted += wave::total(&acc);
+            r.overflow += wave::total(&over);
+            let mut landed = to_samples(&d.composition);
+            landed.extend(acc.iter().copied());
+            ctx.db.storage_device().device_id().update(StorageDevice { composition: to_wave(&wave::normalize(&landed)), ..d });
+        } else if let Some(inv) = ctx.db.inventory().owner().find(owner) {
+            let (acc, over) = living_rules::fit_inventory(inventory_room(&inv), &packets);
+            r.accepted += wave::total(&acc);
+            r.overflow += wave::total(&over);
+            let mut merged = to_samples(&inv.composition);
+            merged.extend(acc.iter().copied());
+            let merged = wave::normalize(&merged);
+            ctx.db.inventory().owner().update(Inventory { total_packets: wave::total(&merged), composition: to_wave(&merged), ..inv });
+        } else {
+            r.overflow += wave::total(&packets);
+        }
+    }
+    r
 }

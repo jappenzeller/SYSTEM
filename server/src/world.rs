@@ -243,6 +243,7 @@ pub fn world_name(c: WorldCoords) -> String {
 pub fn seed_genesis(ctx: &ReducerContext) {
     seed_world(ctx, WorldCoords::GENESIS);
     activate_full_tunnels(ctx);
+    crate::living::ensure_schedules(ctx);
 }
 
 /// Idempotent, for any coords: creates the world if missing, then any missing spire and
@@ -363,6 +364,8 @@ pub fn activate_tunnel(ctx: &ReducerContext, spire_id: u32) -> Option<u32> {
             ..bt
         });
     }
+    // Both ends of the new link hold the same charge (M1a): written through the one helper.
+    set_charge(ctx, spire_id, TUNNEL_CHARGE_MAX, None);
     log::info!(
         "activate: {:?}({spire_id}) on {} is Active, linked to {} ({back_dir:?}({}) linked back)",
         s.direction,
@@ -370,5 +373,50 @@ pub fn activate_tunnel(ctx: &ReducerContext, spire_id: u32) -> Option<u32> {
         world_name(nc),
         back.spire_id
     );
+    crate::living::update_reachability(ctx);
     Some(neighbor_id)
+}
+
+/// The other end of an Active linked tunnel: the opposite-direction tunnel on the linked world.
+pub fn partner_of(ctx: &ReducerContext, t: &Tunnel) -> Option<u32> {
+    if t.status != TunnelStatus::Active {
+        return None;
+    }
+    let w = t.connected_world_id?;
+    let s = ctx.db.spire().spire_id().find(t.spire_id)?;
+    ctx.db.spire().by_world_direction().filter((w, s.direction.opposite())).next().map(|p| p.spire_id)
+}
+
+/// M1a: the one place a tunnel's charge is written. An Active link is two tunnel rows that
+/// hold the same charge, so writing one end writes both. `status`, if given, is set on this
+/// row only (links keep their status; breaking uses `break_link`).
+pub fn set_charge(ctx: &ReducerContext, spire_id: u32, charge: f32, status: Option<TunnelStatus>) {
+    let Some(t) = ctx.db.tunnel().spire_id().find(spire_id) else { return };
+    let charge = charge.clamp(0.0, TUNNEL_CHARGE_MAX);
+    let partner = partner_of(ctx, &t);
+    let status = status.unwrap_or(t.status);
+    ctx.db.tunnel().spire_id().update(Tunnel { charge, status, ..t });
+    if let Some(p) = partner.and_then(|id| ctx.db.tunnel().spire_id().find(id)) {
+        ctx.db.tunnel().spire_id().update(Tunnel { charge, ..p });
+    }
+}
+
+/// M1a: breaks the link of an Active tunnel: both rows become Inactive, charge 0, unlinked.
+/// A tunnel that isn't linked is just reset. Returns the two spire ids touched.
+pub fn break_link(ctx: &ReducerContext, spire_id: u32) -> Vec<u32> {
+    let Some(t) = ctx.db.tunnel().spire_id().find(spire_id) else { return Vec::new() };
+    let mut ids = vec![spire_id];
+    ids.extend(partner_of(ctx, &t));
+    for id in &ids {
+        if let Some(x) = ctx.db.tunnel().spire_id().find(*id) {
+            ctx.db.tunnel().spire_id().update(Tunnel {
+                charge: 0.0,
+                status: TunnelStatus::Inactive,
+                connected_world_id: None,
+                formed_at: None,
+                ..x
+            });
+        }
+    }
+    ids
 }

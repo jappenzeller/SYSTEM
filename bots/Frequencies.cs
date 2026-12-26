@@ -37,6 +37,21 @@ public static class Frequencies
 
     public static bool SameMode(float a, float b) => Distance(a, b) < Tolerance;
 
+    /// <summary>
+    /// Mirror of wave::efficiency (M1a harmonics): e = w1·(1+cos Δ)/2 + w3·(1+cos 3Δ)/2,
+    /// w1 = 1 − w3; 0 for white tunnels (null) and complements.
+    /// </summary>
+    public static float Efficiency(float packet, float? tunnel, float w3)
+    {
+        if (tunnel is not float t) return 0f;
+        float d = Distance(packet, t);
+        w3 = Math.Clamp(w3, 0f, 1f);
+        float e = (1f - w3) * (1f + MathF.Cos(d)) / 2f + w3 * (1f + MathF.Cos(3f * d)) / 2f;
+        if (e < 1e-4f) return 0f;
+        if (SameMode(packet, t) && w3 == 0f) return 1f;
+        return MathF.Min(e, 1f);
+    }
+
     public static string Name(float f)
     {
         foreach (var (bf, name) in Base)

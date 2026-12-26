@@ -99,6 +99,17 @@ pub fn require_may_act(ctx: &ReducerContext) -> Result<(), String> {
     }
 }
 
+/// Admin-only and only in `Local` or `Test` (tuning, test controls).
+pub fn require_admin_in_test_env(ctx: &ReducerContext) -> Result<(), String> {
+    require_admin(ctx)?;
+    let env = environment(ctx);
+    if account_rules::is_test_env(env.rule()) {
+        Ok(())
+    } else {
+        Err(format!("Not allowed in the {env:?} environment (change tuning by a publish)"))
+    }
+}
+
 fn require_admin(ctx: &ReducerContext) -> Result<(), String> {
     if ctx.db.admin().identity().find(ctx.sender()).is_some() {
         Ok(())

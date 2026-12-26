@@ -246,6 +246,10 @@ fn emit_for_circuit(ctx: &ReducerContext, c: Circuit) -> Result<(), String> {
         return Ok(());
     }
 
+    // M1a: a collapsed world emits nothing (its sources come back when it re-forms).
+    if crate::living::world_status(ctx, c.world_id) == crate::living::WorldStatus::Collapsed {
+        return Ok(());
+    }
     let spire: Spire = ctx
         .db
         .spire()

@@ -44,12 +44,25 @@ public sealed class BotConfig
     /// <summary>Test only: this many seconds after the bot's first stream starts, call cancel_stream (0 = never).</summary>
     public float TestCancelAfter { get; set; } = 0f;
 
+    /// <summary>Test only (M1a): once at start, ship TestShipCount packets of the bot's color from its device to this spire's tunnel.</summary>
+    public uint TestShipTo { get; set; } = 0;
+    public uint TestShipCount { get; set; } = 20;
+
     /// <summary>
     /// Account kind as the bot believes it (bot_account is private, so the bot can't read it):
     /// TestSpawn (default) or Qai. A TestSpawn doesn't run its loop in Production. The server
     /// enforces the real kind anyway.
     /// </summary>
     public string BotKind { get; set; } = "TestSpawn";
+
+    /// <summary>
+    /// M1a keeper loop: keep the Active links on the bot's world above the tuning's
+    /// keeper_threshold (charge from the inventory first, then ship from storage). Default: on
+    /// for QAI, off for test spawns.
+    /// </summary>
+    public bool? Keeper { get; set; }
+
+    public bool IsKeeper => Keeper ?? !IsTestSpawn;
 
     public bool IsTestSpawn => !string.Equals(BotKind, "Qai", StringComparison.OrdinalIgnoreCase);
 
@@ -69,6 +82,7 @@ public sealed class BotConfig
             if (TestCancelAfter > 0) set.Add("TestCancelAfter");
             if (StorageNear.Length > 0) set.Add("StorageNear");
             if (StoreNow) set.Add("StoreNow");
+            if (TestShipTo > 0) set.Add("TestShipTo");
             return set;
         }
     }

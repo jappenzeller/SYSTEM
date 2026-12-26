@@ -41,6 +41,8 @@ use consts::*;
 pub mod account_rules;
 pub mod admin;
 pub mod geom;
+pub mod living;
+pub mod living_rules;
 pub mod mining;
 pub mod mining_rules;
 pub mod packet_path;
@@ -206,7 +208,7 @@ pub fn update_position(ctx: &ReducerContext, position: Vec3, rotation: Quat) -> 
 /// A random spawn point, uniform over the spherical cap of arc length
 /// `SPAWN_CAP_ARC` around the north pole (+Y), `SPAWN_HEIGHT` above the surface.
 /// The rotation turns +Y onto the surface normal.
-fn spawn_pose(ctx: &ReducerContext) -> (Vec3, Quat) {
+pub(crate) fn spawn_pose(ctx: &ReducerContext) -> (Vec3, Quat) {
     let u: f32 = ctx.random();
     let v: f32 = ctx.random();
     let theta_max = SPAWN_CAP_ARC / WORLD_RADIUS;

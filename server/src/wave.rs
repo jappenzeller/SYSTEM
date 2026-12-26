@@ -54,6 +54,19 @@ pub fn same_mode(a: f32, b: f32) -> bool {
     freq_distance(a, b) < FREQ_TOLERANCE
 }
 
+/// M1a color harmonics: how much of a packet of frequency `packet` counts toward a tunnel of
+/// frequency `tunnel` (`None` = white: 0 for every color until mixing). With Δ the circular
+/// difference in [0, π]: e = w1·(1+cos Δ)/2 + w3·(1+cos 3Δ)/2, w1 = 1 − w3. With w3 = 0: same
+/// color 1, neighbor 0.75, two steps 0.25, complement 0. Complements are 0 for any w3.
+pub fn efficiency(packet: f32, tunnel: Option<f32>, w3: f32) -> f32 {
+    let Some(t) = tunnel else { return 0.0 };
+    let d = freq_distance(packet, t);
+    let w3 = w3.clamp(0.0, 1.0);
+    let e = (1.0 - w3) * (1.0 + d.cos()) / 2.0 + w3 * (1.0 + (3.0 * d).cos()) / 2.0;
+    // Snap float noise: exact 0 for complements, exact 1 for the same mode.
+    if e < 1e-4 { 0.0 } else if same_mode(packet, t) && w3 == 0.0 { 1.0 } else { e.min(1.0) }
+}
+
 /// Name of a base color within tolerance, if any.
 pub fn base_name(f: f32) -> Option<&'static str> {
     BASE_FREQUENCIES.iter().find(|(bf, _)| same_mode(*bf, f)).map(|(_, n)| *n)
@@ -126,6 +139,30 @@ mod tests {
 
     fn s(f: f32, c: u32) -> Sample {
         Sample { frequency: f, amplitude: 1.0, phase: 0.0, count: c }
+    }
+
+    #[test]
+    fn harmonics_pure_distance() {
+        let e = |p: f32| efficiency(p, Some(FREQ_GREEN), 0.0);
+        assert_eq!(e(FREQ_GREEN), 1.0);
+        assert!((e(FREQ_YELLOW) - 0.75).abs() < 1e-5);
+        assert!((e(FREQ_CYAN) - 0.75).abs() < 1e-5);
+        assert!((e(FREQ_RED) - 0.25).abs() < 1e-5);
+        assert!((e(FREQ_BLUE) - 0.25).abs() < 1e-5);
+        assert_eq!(e(FREQ_MAGENTA), 0.0);
+        assert_eq!(efficiency(FREQ_GREEN, None, 0.0), 0.0);
+    }
+
+    #[test]
+    fn harmonics_w3_makes_primaries_resonate() {
+        // w3 = 1: Δ = 2π/3 (Green → Red, Blue) resonates fully; neighbors and complements are 0.
+        let e = |p: f32| efficiency(p, Some(FREQ_GREEN), 1.0);
+        assert!((e(FREQ_RED) - 1.0).abs() < 1e-4);
+        assert!((e(FREQ_BLUE) - 1.0).abs() < 1e-4);
+        assert!(e(FREQ_YELLOW) < 1e-4);
+        assert_eq!(e(FREQ_MAGENTA), 0.0);
+        // Half and half: Red = 0.5·0.25 + 0.5·1.
+        assert!((efficiency(FREQ_RED, Some(FREQ_GREEN), 0.5) - 0.625).abs() < 1e-4);
     }
 
     #[test]

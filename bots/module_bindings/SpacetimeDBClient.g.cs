@@ -29,6 +29,7 @@ namespace SpacetimeDB.Types
         {
             AddTable(Circuit = new(conn));
             AddTable(Crystal = new(conn));
+            AddTable(DeviceStream = new(conn));
             AddTable(Inventory = new(conn));
             AddTable(MiningSession = new(conn));
             AddTable(NetworkTransfer = new(conn));
@@ -40,8 +41,10 @@ namespace SpacetimeDB.Types
             AddTable(Spire = new(conn));
             AddTable(StorageDevice = new(conn));
             AddTable(Transfer = new(conn));
+            AddTable(Tuning = new(conn));
             AddTable(Tunnel = new(conn));
             AddTable(World = new(conn));
+            AddTable(WorldState = new(conn));
         }
     }
 
@@ -540,6 +543,7 @@ namespace SpacetimeDB.Types
         {
             new QueryBuilder().From.Circuit().ToSql(),
             new QueryBuilder().From.Crystal().ToSql(),
+            new QueryBuilder().From.DeviceStream().ToSql(),
             new QueryBuilder().From.Inventory().ToSql(),
             new QueryBuilder().From.MiningSession().ToSql(),
             new QueryBuilder().From.NetworkTransfer().ToSql(),
@@ -551,8 +555,10 @@ namespace SpacetimeDB.Types
             new QueryBuilder().From.Spire().ToSql(),
             new QueryBuilder().From.StorageDevice().ToSql(),
             new QueryBuilder().From.Transfer().ToSql(),
+            new QueryBuilder().From.Tuning().ToSql(),
             new QueryBuilder().From.Tunnel().ToSql(),
             new QueryBuilder().From.World().ToSql(),
+            new QueryBuilder().From.WorldState().ToSql(),
         }
         ;
     }
@@ -561,6 +567,7 @@ namespace SpacetimeDB.Types
     {
         public global::SpacetimeDB.Table<Circuit, CircuitCols, CircuitIxCols> Circuit() => new("circuit", new CircuitCols("circuit"), new CircuitIxCols("circuit"));
         public global::SpacetimeDB.Table<Crystal, CrystalCols, CrystalIxCols> Crystal() => new("crystal", new CrystalCols("crystal"), new CrystalIxCols("crystal"));
+        public global::SpacetimeDB.Table<DeviceStream, DeviceStreamCols, DeviceStreamIxCols> DeviceStream() => new("device_stream", new DeviceStreamCols("device_stream"), new DeviceStreamIxCols("device_stream"));
         public global::SpacetimeDB.Table<Inventory, InventoryCols, InventoryIxCols> Inventory() => new("inventory", new InventoryCols("inventory"), new InventoryIxCols("inventory"));
         public global::SpacetimeDB.Table<MiningSession, MiningSessionCols, MiningSessionIxCols> MiningSession() => new("mining_session", new MiningSessionCols("mining_session"), new MiningSessionIxCols("mining_session"));
         public global::SpacetimeDB.Table<NetworkTransfer, NetworkTransferCols, NetworkTransferIxCols> NetworkTransfer() => new("network_transfer", new NetworkTransferCols("network_transfer"), new NetworkTransferIxCols("network_transfer"));
@@ -572,8 +579,10 @@ namespace SpacetimeDB.Types
         public global::SpacetimeDB.Table<Spire, SpireCols, SpireIxCols> Spire() => new("spire", new SpireCols("spire"), new SpireIxCols("spire"));
         public global::SpacetimeDB.Table<StorageDevice, StorageDeviceCols, StorageDeviceIxCols> StorageDevice() => new("storage_device", new StorageDeviceCols("storage_device"), new StorageDeviceIxCols("storage_device"));
         public global::SpacetimeDB.Table<Transfer, TransferCols, TransferIxCols> Transfer() => new("transfer", new TransferCols("transfer"), new TransferIxCols("transfer"));
+        public global::SpacetimeDB.Table<TuningRow, TuningCols, TuningIxCols> Tuning() => new("tuning", new TuningCols("tuning"), new TuningIxCols("tuning"));
         public global::SpacetimeDB.Table<Tunnel, TunnelCols, TunnelIxCols> Tunnel() => new("tunnel", new TunnelCols("tunnel"), new TunnelIxCols("tunnel"));
         public global::SpacetimeDB.Table<World, WorldCols, WorldIxCols> World() => new("world", new WorldCols("world"), new WorldIxCols("world"));
+        public global::SpacetimeDB.Table<WorldState, WorldStateCols, WorldStateIxCols> WorldState() => new("world_state", new WorldStateCols("world_state"), new WorldStateIxCols("world_state"));
     }
 
     public sealed class TypedSubscriptionBuilder
@@ -655,15 +664,18 @@ namespace SpacetimeDB.Types
             var eventContext = (ReducerEventContext)context;
             return reducer switch
             {
+                Reducer.CancelDeviceStream args => Reducers.InvokeCancelDeviceStream(eventContext, args),
                 Reducer.CancelStream args => Reducers.InvokeCancelStream(eventContext, args),
                 Reducer.ChargeTunnel args => Reducers.InvokeChargeTunnel(eventContext, args),
                 Reducer.ChooseStartingCrystal args => Reducers.InvokeChooseStartingCrystal(eventContext, args),
                 Reducer.Join args => Reducers.InvokeJoin(eventContext, args),
                 Reducer.PlaceStorage args => Reducers.InvokePlaceStorage(eventContext, args),
                 Reducer.RegisterBot args => Reducers.InvokeRegisterBot(eventContext, args),
+                Reducer.SendFromStorage args => Reducers.InvokeSendFromStorage(eventContext, args),
                 Reducer.SendToStorage args => Reducers.InvokeSendToStorage(eventContext, args),
                 Reducer.SetEnvironment args => Reducers.InvokeSetEnvironment(eventContext, args),
                 Reducer.SetName args => Reducers.InvokeSetName(eventContext, args),
+                Reducer.SetTuning args => Reducers.InvokeSetTuning(eventContext, args),
                 Reducer.StartMining args => Reducers.InvokeStartMining(eventContext, args),
                 Reducer.StopMining args => Reducers.InvokeStopMining(eventContext, args),
                 Reducer.Travel args => Reducers.InvokeTravel(eventContext, args),
