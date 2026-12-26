@@ -4,7 +4,7 @@ Started 2026-12-25. Owner: Jim. Living document: update it when a milestone clos
 
 ## Principles
 
-- **Persistent world.** On open choices, lean toward keeping data. Schema changes follow the 2.19 migration rule (add columns only at the end with a constant default; otherwise new tables).
+- **Persistent world.** On open choices, lean toward keeping data. Schema changes follow the 2.19 migration rule (add columns only at the end with a constant default; otherwise new tables). **Persistence is a design principle for the game, not for development data (Jim, 2026-12-25):** local and test data can be wiped at any time, so a wipe is an acceptable way out when a migration is awkward. Production data is the one that must survive.
 - **The living world is designed early.** The tech is proven (SpacetimeDB 2.19, Unity 6.7, WebGL, MCP). With agentic development the cost of features has dropped; the scarce resource is design, so the world's flows get worked out before more features.
 - **Vertical slices,** server → bot → client, each designed first (options, then a settled design in `design/`), then integrator prompts in `.claude/prompts/`, reports in `.claude/reports/`.
 - **Limits plus trade (Jim, 2026-12-25).** No player can do everything efficiently. Restrict through limits and cooldowns (e.g. several crystals allowed, but a long cooldown to switch), not hard bans; trade covers the gaps.
@@ -61,9 +61,19 @@ Scope:
 - **Behavior:** QAI's routine as the resident, and test spawns that exercise the same rules.
 - The question to answer: what does the world look like after a week with no players? It should be alive, not frozen, and not collapsed to Genesis.
 
+**M1a remaining (folded in as notes arrive; goes into the next M1a prompt):**
+
+- **Charge menu, remote charging (Jim, 2026-12-26).** No proximity: a player charges any tunnel on a world where they stand or have a storage device, picked from a menu (C). Source: inventory (tunnels on the player's current world) or a storage device (tunnels on the device's own world). To charge a far world, ship to a device there first, then tell it to charge. Server: drop `charge_tunnel`'s range check; restrict `send_from_storage` tunnel targets to the device's world. Menu lists eligible tunnels with charge and expected points; unusable ones disabled with the reason. Design: `design/m1a-living-world.md`, "Where you can charge from".
+
+- **Direction names by axis color (Jim, 2026-12-26).** Drop North/South/East/West/Forward/Back. Axes are colors: X = R, Y = G, Z = B. Labels are signed, always in R, G, B order: cardinal `+R`, `−R`, `+G`, `−G`, `+B`, `−B`; edge e.g. `+R+G`, `+G−B`; vertex e.g. `+R+G+B`. An edge label also reads as its tunnel color (R+G = Yellow, G+B = Cyan, R+B = Magenta; three axes = White). Code: enum variants `PlusR`, `MinusR`, `PlusRPlusG`, … (Rust and C#), display labels with the signs. Everywhere: server enum, bindings, client `DirectionInfo`, HUD, menus, logs, bots, `CLAUDE.md`, current design docs (old docs and reports stay as written). Renaming enum variants changes the `spire` table's type, so local data is wiped (acceptable). "North pole" (the +G pole) stays as an informal term in player-facing text and conversation, to ground people; code and labels use +G.
+
 **Exit M1a:** in the test environment, QAI plus 4 test spawns run 24 h unattended; no device stays full for more than an agreed time; neglected tunnels decay.
 
 **Exit M1b:** new worlds open and neglected ones shrink without help; the lattice can grow in all 26 directions; mixing works end to end.
+
+### Before M2: player model (Jim, 2026-12-26)
+
+Replace the placeholder player capsules before the game goes on the cloud test site. Jim chose the abstract probe (core in the crystal color, R/G/B satellites); QAI glows all the colors; `bot_account` becomes public so the client knows who is QAI. Design: `design/visuals-3-player-probe.md`; prompt `.claude/prompts/2026-12-26-visuals-3-player-probe.md` (after the final M1a prompt).
 
 ### M2 Cloud test deployment (part of option 3; between M1a and M1b)
 
@@ -71,7 +81,7 @@ Scope:
 - Migration discipline from here on: every schema change carries live data.
 - Production database later, with QAI only.
 
-**Exit:** the world runs in the cloud for several days; a schema change is published without losing data; you can watch it from any browser.
+**Exit:** the world runs in the cloud for several days with QAI and spawns in Fargate; the M1a 24 h check and a QAI-alone run pass there; you can play it from any browser. Design: `design/m2-cloud-test.md`. (Migrating live data is no longer an exit item: development data may be wiped.)
 
 ### M3 Dynamics analysis
 
@@ -109,6 +119,7 @@ Scope:
 ## Backlog (no slot yet)
 
 - Pace of node-to-node arcs (M3 may answer).
+- **Progression (Jim, 2026-12-25, idea):** what a player contributes to the network (fees paid, maintenance) counts as experience; levels unlock construction tech, more crystal slots, shorter crystal-switch cooldowns. Design with construction (after M3); recording starts then (Jim: development data can be wiped anyway).
 - Admin pattern: store the owner identity from `init` in a private table.
 - Cleanup of old research folders in the repo root.
 

@@ -53,6 +53,12 @@ namespace SystemClient
         [Tooltip("Fee flash: duration (s) and peak intensity added in the absorbed color.")]
         public float flashTime = 0.5f;
         public float flashIntensity = 4f;
+        [Tooltip("M1a decay cue: an Active link below tuning.keeper_threshold pulses toward this color.")]
+        public Color haloWarningColor = new(1f, 0.45f, 0.05f, 1f);
+        [Tooltip("Warning pulse period (s).")]
+        public float haloWarningPeriod = 0.9f;
+        [Tooltip("Share of the halo color replaced by the warning color at the pulse peak.")]
+        [Range(0f, 1f)] public float haloWarningAmount = 0.85f;
 
         [Header("Nodes (glow from the packets in them)")]
         [Tooltip("Easing time constant (s) of node color and brightness.")]

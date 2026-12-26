@@ -188,8 +188,10 @@ namespace SystemClient
             var p = new Plan
             {
                 Id = row.TransferId,
-                End = row.Kind == TransferKind.Storage
-                    ? new NodeRef(NodeKind.Device, row.DeviceId ?? 0)
+                // Storage: to the target device. Charge from a device (M1a): there and back to the
+                // device. Charge from a player: back to the player.
+                End = row.DeviceId is ulong deviceId
+                    ? new NodeRef(NodeKind.Device, deviceId)
                     : new NodeRef(NodeKind.Player, ownerKey),
                 Waypoints = new Vector3[n],
                 Worlds = new uint[n],

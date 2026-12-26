@@ -47,6 +47,7 @@ namespace SystemClient
 
         readonly SkyModel model = new SkyModel();
         readonly List<SkyModel.TunnelInput> tunnels = new List<SkyModel.TunnelInput>(26);
+        readonly Dictionary<uint, WorldStatus> statuses = new Dictionary<uint, WorldStatus>();
         readonly Vector4[] positions = new Vector4[SkyModel.Capacity];
         readonly Vector4[] colors = new Vector4[SkyModel.Capacity];
         Material instance;
@@ -82,6 +83,9 @@ namespace SystemClient
             conn.Db.World.OnInsert += (_, _) => MarkDirty();
             conn.Db.Tunnel.OnInsert += (_, _) => MarkDirty();
             conn.Db.Tunnel.OnUpdate += (_, _, _) => MarkDirty();
+            conn.Db.WorldState.OnInsert += (_, _) => MarkDirty();
+            conn.Db.WorldState.OnUpdate += (_, _, _) => MarkDirty();
+            conn.Db.WorldState.OnDelete += (_, _) => MarkDirty();
         }
 
         void MarkDirty() => dirty = true;
@@ -110,8 +114,10 @@ namespace SystemClient
                 var t = conn.Db.Tunnel.SpireId.Find(spire.SpireId);
                 if (t != null) tunnels.Add(new SkyModel.TunnelInput { Direction = spire.Direction, Tunnel = t });
             }
+            statuses.Clear();
+            foreach (var ws in conn.Db.WorldState.Iter()) statuses[ws.WorldId] = ws.State;
             var c = currentWorld.Coords;
-            model.Build(new Vector3Int(c.X, c.Y, c.Z), worldId, conn.Db.World.Iter(), tunnels, settings);
+            model.Build(new Vector3Int(c.X, c.Y, c.Z), worldId, conn.Db.World.Iter(), tunnels, settings, statuses);
 
             int n = 0;
             var entries = model.Entries;
@@ -120,6 +126,7 @@ namespace SystemClient
                 var e = entries[i];
                 if (e.Renderer != SkyRenderer.Sky) continue;
                 float fade = 1f / Mathf.Max(1f, e.Distance);
+                if (e.State == SkyEntryState.Isolated || e.State == SkyEntryState.Collapsed) fade *= e.Intensity;
                 positions[n] = new Vector4(e.Position.x, e.Position.y, e.Position.z, (float)e.State);
                 colors[n] = new Vector4(e.Color.r * fade, e.Color.g * fade, e.Color.b * fade, e.Charge);
                 n++;

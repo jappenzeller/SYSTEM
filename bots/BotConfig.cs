@@ -15,7 +15,9 @@ public sealed class BotConfig
     public bool TestDoubleJoin { get; set; } = false;
     /// <summary>
     /// Starting crystal color (Red, Yellow, Green, Cyan, Blue, Magenta). Empty: by bot name,
-    /// Bot1 Green, Bot2 Red, Bot3 Blue, any other Green.
+    /// Bot1 Green, Bot2 Red, Bot3 Blue, any other Green. Only used for choose_starting_crystal
+    /// when the bot has no crystal yet; afterwards the bot mines with the crystal its server
+    /// rows hold.
     /// </summary>
     public string CrystalColor { get; set; } = "";
     /// <summary>Test only: a few seconds into each session, walk away until the server ends it for range.</summary>
@@ -63,6 +65,12 @@ public sealed class BotConfig
     public bool? Keeper { get; set; }
 
     public bool IsKeeper => Keeper ?? !IsTestSpawn;
+
+    /// <summary>
+    /// M1a part 2: spawns and keepers don't ship to (or charge) a link whose deficit
+    /// (100 − charge) is below this many points.
+    /// </summary>
+    public float MinDeficit { get; set; } = 10f;
 
     public bool IsTestSpawn => !string.Equals(BotKind, "Qai", StringComparison.OrdinalIgnoreCase);
 

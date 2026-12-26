@@ -7,8 +7,10 @@
 // position (_WorldSpaceCameraPos), so parallax is real and a later real sphere sits exactly here.
 // States: 0 linked (bright ring above the bloom threshold, soft inner glow), 1 unlinked (dim
 // neutral ring), 2 potential (faint dashed ring plus a solid arc for the charge, starting at the
-// projection of world up, or forward for slots straight up or down). 128 uniform vectors: inside
-// WebGL 2's minimum of 224.
+// projection of world up, or forward for slots straight up or down), 3 isolated (M1a: ring in a
+// warning color whose brightness is already in the color, pulsing at .a Hz on _Time), 4 collapsed
+// (dead: a grey ring broken into uneven pieces). 128 uniform vectors: inside WebGL 2's minimum of
+// 224; states 3 and 4 add no uniforms (_Time is built in).
 Shader "SYSTEM/LatticeSky"
 {
     Properties
@@ -156,6 +158,27 @@ Shader "SYSTEM/LatticeSky"
                     else if (state == 1)
                     {
                         entries += visible * b.rgb * ring * _UnlinkedIntensity;
+                        occlusion = max(occlusion, inside);
+                        visible *= 1.0 - inside;
+                    }
+                    else if (state == 3)
+                    {
+                        float pulse = 0.5 + 0.5 * sin(_Time.y * 2.0 * PI * b.a);
+                        entries += visible * b.rgb * ring * (0.3 + 0.7 * pulse);
+                        occlusion = max(occlusion, inside);
+                        visible *= 1.0 - inside;
+                    }
+                    else if (state == 4)
+                    {
+                        float3 ref4 = abs(c.y) > 0.9 ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
+                        float3 u4 = normalize(ref4 - c * dot(ref4, c));
+                        float3 v4 = cross(c, u4);
+                        float t4 = frac(atan2(dot(d, v4), dot(d, u4)) / (2.0 * PI) + 1.0);
+                        // Uneven pieces: 7 segments, each with a gap of its own length.
+                        float seg = floor(t4 * 7.0);
+                        float gap = 0.2 + 0.45 * frac(sin(seg * 12.9898) * 43758.5453);
+                        float piece = step(gap, frac(t4 * 7.0));
+                        entries += visible * b.rgb * ring * piece;
                         occlusion = max(occlusion, inside);
                         visible *= 1.0 - inside;
                     }

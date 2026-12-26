@@ -25,7 +25,9 @@ public sealed class Storer
     readonly Identity _me;
     readonly BotConfig _config;
     readonly Action<string> _log;
-    readonly float _crystal;
+    /// <summary>The bot's crystal from its server rows (set by Miner; the config color until then).</summary>
+    public float Crystal { get => _crystal; set => _crystal = value; }
+    float _crystal;
 
     bool _placePending;
     bool _placedTwice;
@@ -246,14 +248,16 @@ public sealed class Storer
                 e = device.Composition.Any(w => w.Count > 0 && Frequencies.SameMode(w.Frequency, f.Value)) ? 1f : 0f;
             else continue;
             if (e <= 0f) continue;
+            if (100f - t.Charge < _config.MinDeficit) continue; // M1a part 2: minimum deficit
             uint need = (uint)MathF.Ceiling((100f - t.Charge) * 5f / e);
             if (need < MinShip) continue;
             candidates.Add((s, t, e, need));
         }
         if (candidates.Count == 0) return false;
         var dp = BotWorld.Pos(device.Position);
+        // Keepers: Active links first, then best efficiency, then the lowest charge.
         var pick = lowestFirst
-            ? candidates.OrderBy(c => c.t.Status == TunnelStatus.Active ? 0 : 1).ThenBy(c => c.t.Charge).First()
+            ? candidates.OrderBy(c => c.t.Status == TunnelStatus.Active ? 0 : 1).ThenByDescending(c => c.e).ThenBy(c => c.t.Charge).First()
             : candidates.OrderByDescending(c => c.e).ThenBy(c => Vector3.Distance(BotWorld.Pos(c.s.SpherePosition), dp)).First();
         var tf = BotWorld.TunnelFrequency(pick.s.Direction);
         bool active = pick.t.Status == TunnelStatus.Active;
@@ -369,7 +373,7 @@ public sealed class Storer
     {
         var f = BotWorld.TunnelFrequency(s.Direction);
         if (f is null || !Frequencies.SameMode(f.Value, _crystal)) return false;
-        return _conn.Db.Tunnel.SpireId.Find(s.SpireId) is Tunnel t && t.Charge < 100f;
+        return _conn.Db.Tunnel.SpireId.Find(s.SpireId) is Tunnel t && 100f - t.Charge >= _config.MinDeficit;
     }
 
     /// <summary>Walks to the point under the named spire of the current world. True while walking.</summary>

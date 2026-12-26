@@ -70,7 +70,8 @@ namespace SystemClient
             var capsule = registry.CapsuleOf(me);
             if (controller == null || capsule == null || controller.Holding) return;
 
-            var spire = NearestSpire(capsule.position, out float distance);
+            if (currentWorld.WorldId is not uint world) return;
+            var spire = NearestSpire(bootstrap.Connection, world, capsule.position, out float distance);
             if (spire == null) return;
             if (distance > TravelRange)
             {
@@ -86,13 +87,12 @@ namespace SystemClient
             else bootstrap.Connection.Reducers.ChargeTunnel(spire.SpireId);
         }
 
-        /// <summary>Spire on the current world whose anchor is nearest to <paramref name="p"/>.</summary>
-        Spire NearestSpire(Vector3 p, out float distance)
+        /// <summary>Spire on <paramref name="world"/> whose anchor is nearest to <paramref name="p"/>.</summary>
+        public static Spire NearestSpire(DbConnection conn, uint world, Vector3 p, out float distance)
         {
             distance = float.MaxValue;
-            if (currentWorld.WorldId is not uint world) return null;
             Spire best = null;
-            foreach (var sp in bootstrap.Connection.Db.Spire.WorldId.Filter(world))
+            foreach (var sp in conn.Db.Spire.WorldId.Filter(world))
             {
                 float d = Vector3.Distance(p, Anchor(sp));
                 if (d < distance) { distance = d; best = sp; }

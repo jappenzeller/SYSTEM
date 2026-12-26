@@ -15,6 +15,8 @@ namespace SystemClient
     /// - Halo: a glowing band in the tunnel color; brightness follows tunnel.charge / 100 (never
     ///   below haloMinBrightness); Active (linked) tunnels pulse slowly. Flash(spire, color)
     ///   adds a short spike in the absorbed color when a fee is taken there.
+    ///   M1a: an Active link below tuning.keeper_threshold pulses toward haloWarningColor.
+    ///   IsWarning(spire) tells the HUD.
     /// - Node: glows with the packets in it. TransferRegistry reports each frame's packets at
     ///   a node with AddNodeLoad (count-weighted sum of hue colors, packet count); the target
     ///   color is that sum scaled so its brightest channel is 1 (an additive mix: Green +
@@ -58,6 +60,7 @@ namespace SystemClient
             public MeshRenderer RingRenderer;
             public Direction Direction;
             public bool Active;
+            public float Charge;
             public float Brightness;
             public Color FlashColor;
             public float FlashAt = float.NegativeInfinity;
@@ -73,6 +76,11 @@ namespace SystemClient
         MaterialPropertyBlock block;
 
         public int SpireCount => visuals.Count;
+
+        /// <summary>True when the spire's tunnel is an Active link below the keeper threshold.</summary>
+        public bool IsWarning(uint spireId) =>
+            visuals.TryGetValue(spireId, out var v) && v.Active
+            && v.Charge < LivingRules.KeeperThreshold(bootstrap.Connection);
 
         void Awake()
         {
@@ -118,7 +126,15 @@ namespace SystemClient
             if (!visuals.TryGetValue(spireId, out var v)) return;
             v.FlashColor = color;
             v.FlashAt = Time.time;
+            LastFlashSpire = spireId;
+            LastFlashAt = Time.time;
+            FlashCount++;
         }
+
+        /// <summary>For checks: the last halo flash (spire id, Time.time) and how many this session.</summary>
+        public uint LastFlashSpire { get; private set; }
+        public float LastFlashAt { get; private set; } = float.NegativeInfinity;
+        public int FlashCount { get; private set; }
 
         void Rebuild()
         {
@@ -200,6 +216,7 @@ namespace SystemClient
         {
             if (!visuals.TryGetValue(spireId, out var v)) return;
             v.Active = active;
+            v.Charge = charge;
             if (!active) v.Ring.transform.localScale = Vector3.one;
             float t = Mathf.Clamp01(charge / WorldConstants.TunnelChargeMax);
             v.Brightness = Mathf.Lerp(settings.haloMinBrightness, 1f, t);
@@ -211,12 +228,17 @@ namespace SystemClient
             float phase = 0.5f + 0.5f * Mathf.Sin(now * 2f * Mathf.PI / pulsePeriod);
             float ease = settings.NodeEase(Time.deltaTime);
             float scale = settings.IntensityScale;
+            float threshold = LivingRules.KeeperThreshold(bootstrap.Connection);
+            // Never fully back to the tunnel color: a third of the tint stays at the pulse's low point.
+            float warn = settings.haloWarningAmount * (0.35f + 0.65f * (0.5f + 0.5f * Mathf.Sin(now * 2f * Mathf.PI / Mathf.Max(0.05f, settings.haloWarningPeriod))));
             foreach (var v in visuals.Values)
             {
                 // Halo: tunnel color × charge brightness (× Active pulse), plus a fee flash.
                 float boost = v.Active ? 1f + pulseAmount * phase : 1f;
                 if (v.Active) v.Ring.transform.localScale = Vector3.one * Mathf.Lerp(1f, pulseScale, phase);
                 Color halo = DirectionInfo.Color(v.Direction) * (v.Brightness * boost * settings.haloIntensity);
+                if (v.Active && v.Charge < threshold)
+                    halo = Color.Lerp(halo, settings.haloWarningColor * (boost * settings.haloIntensity), warn);
                 float ft = now - v.FlashAt;
                 if (settings.flashTime > 0f && ft >= 0f && ft < settings.flashTime)
                     halo += v.FlashColor * (settings.flashIntensity * (1f - ft / settings.flashTime));

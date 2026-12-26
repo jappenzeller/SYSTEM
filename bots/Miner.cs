@@ -23,8 +23,11 @@ public sealed class Miner
     readonly Identity _me;
     readonly BotConfig _config;
     readonly Action<string> _log;
-    readonly float _crystal;
+    /// <summary>The configured color: only for choose_starting_crystal.</summary>
+    readonly float _startCrystal;
     readonly string _colorName;
+    /// <summary>The crystals the server says the bot holds (the first one also drives the storer).</summary>
+    readonly List<float> _crystals = new();
 
     bool _crystalRequested;
     ulong? _target;
@@ -40,6 +43,7 @@ public sealed class Miner
     bool _keepCharging;
     bool _keepStopSent;
     double _keepRetryAt;
+    string _keepSkipLogged = "";
     // Time split, seconds: mining (mining or walking to a source), storing, charging (keeper), idle.
     readonly double[] _split = new double[4];
     readonly double[] _splitWindow = new double[4];
@@ -63,9 +67,9 @@ public sealed class Miner
         _config = config;
         _log = log;
         _colorName = config.ResolvedCrystalColor;
-        _crystal = Frequencies.Parse(_colorName)
+        _startCrystal = Frequencies.Parse(_colorName)
             ?? throw new ArgumentException($"CrystalColor '{_colorName}' is not a base color");
-        _storer = new Storer(conn, me, config, log, _crystal);
+        _storer = new Storer(conn, me, config, log, _startCrystal);
         conn.Reducers.OnTravel += (ctx, spireId) =>
         {
             if (ctx.Event.CallerIdentity != _me) return;
@@ -139,20 +143,28 @@ public sealed class Miner
                     _conn.Reducers.ChooseStartingCrystal(0.5f);
                 }
                 _log($"No crystal; calling choose_starting_crystal({_colorName}).");
-                _conn.Reducers.ChooseStartingCrystal(_crystal);
+                _conn.Reducers.ChooseStartingCrystal(_startCrystal);
                 if (_config.TestCrystalChecks)
                 {
                     _log("TestCrystalChecks: calling it again, expecting \"already have a starting crystal\".");
-                    _conn.Reducers.ChooseStartingCrystal(_crystal);
+                    _conn.Reducers.ChooseStartingCrystal(_startCrystal);
                 }
             }
             return;
         }
-        if (!_crystalRequested)
+        // The crystals come from the server rows, never from the config (M1a part 2 fix).
+        if (crystals.Count != _crystals.Count || crystals.Any(c => !_crystals.Any(k => Frequencies.SameMode(k, c.Frequency))))
         {
-            _crystalRequested = true;
-            _log($"Crystal: {string.Join(", ", crystals.Select(c => Frequencies.Name(c.Frequency)))}.");
+            _crystals.Clear();
+            _crystals.AddRange(crystals.Select(c => c.Frequency));
+            _storer.Crystal = _crystals[0];
+            _target = null;
+            var held = string.Join(", ", _crystals.Select(Frequencies.Name));
+            _log(Frequencies.SameMode(_crystals[0], _startCrystal)
+                ? $"Crystal (server): {held}."
+                : $"Crystal (server): {held}; mining with it, not the config's {_colorName}.");
         }
+        _crystalRequested = true;
 
         // World changes (travel): reset the walker to the new row position.
         if (_conn.Db.Player.Identity.Find(_me) is Player me)
@@ -176,7 +188,7 @@ public sealed class Miner
         if (_config.TestShipTo > 0 && !_testShipDone && _conn.Db.StorageDevice.Owner.Find(_me) is StorageDevice td)
         {
             _testShipDone = true;
-            var comp = new List<WaveSample> { new(_crystal, 1f, 0f, _config.TestShipCount) };
+            var comp = new List<WaveSample> { new(_crystals[0], 1f, 0f, _config.TestShipCount) };
             _log($"TestShipTo: send_from_storage(device {td.DeviceId}, {Frequencies.Describe(comp)}, {SpireName(_config.TestShipTo)}); tunnel {TunnelText(_config.TestShipTo)}.");
             _conn.Reducers.SendFromStorage(td.DeviceId, comp, new DeviceTarget.Tunnel(_config.TestShipTo));
         }
@@ -259,9 +271,12 @@ public sealed class Miner
     }
 
     /// <summary>
-    /// M1a keeper: if an Active link on the bot's world is below the tuning's keeper_threshold,
-    /// charge the lowest one: from the inventory first (walk under it, charge_tunnel), else by
-    /// shipping from storage (the bot keeps mining meanwhile). True while the keeper is in
+    /// M1a keeper: among the Active links on the bot's world below the tuning's keeper_threshold
+    /// (and with a deficit of at least MinDeficit), charge the one with the best charge points
+    /// per packet for what the keeper holds (harmonic efficiency with tuning.harmonic_w3), ties
+    /// to the lowest charge: from the inventory first (walk under it, charge_tunnel; the server
+    /// takes only packets with efficiency above 0), else by shipping from storage (only packets
+    /// with efficiency above 0; the bot keeps mining meanwhile). True while the keeper is in
     /// control (walking to a link or waiting for its charge to come back).
     /// </summary>
     bool KeeperStep(SphereWalker walker, float dt)
@@ -279,9 +294,10 @@ public sealed class Miner
         if (world is null) return false;
         float threshold = _storer.KeeperThreshold, w3 = _storer.W3;
         var low = _conn.Db.Spire.WorldId.Filter(world.WorldId)
-            .Select(s => (s, t: _conn.Db.Tunnel.SpireId.Find(s.SpireId)))
-            .Where(x => x.t is not null && x.t.Status == TunnelStatus.Active && x.t.Charge < threshold && BotWorld.TunnelFrequency(x.s.Direction) is not null)
-            .OrderBy(x => x.t!.Charge)
+            .Select(s => (s, t: _conn.Db.Tunnel.SpireId.Find(s.SpireId)!))
+            .Where(x => x.t is not null && x.t.Status == TunnelStatus.Active && x.t.Charge < threshold
+                && 100f - x.t.Charge >= _config.MinDeficit && BotWorld.TunnelFrequency(x.s.Direction) is not null)
+            .OrderBy(x => x.t.Charge)
             .ToList();
         if (low.Count == 0)
         {
@@ -290,16 +306,24 @@ public sealed class Miner
             _keepStopSent = false;
             return false;
         }
-        var (link, tn) = low.FirstOrDefault(x => x.s.SpireId == _keepTarget) is var cur && cur.s is not null ? cur : low[0];
-        var f = BotWorld.TunnelFrequency(link.Direction);
+        // Inventory first: the link the inventory charges best (ties: lowest charge; stay on the
+        // current target while it is as good as the best).
         var inv = _conn.Db.Inventory.Owner.Find(_me);
-        uint useful = inv is null ? 0 : (uint)inv.Composition.Where(w => Frequencies.Efficiency(w.Frequency, f, w3) > 0f).Sum(w => (long)w.Count);
-        float best = inv is null ? 0f : inv.Composition.Where(w => w.Count > 0).Select(w => Frequencies.Efficiency(w.Frequency, f, w3)).DefaultIfEmpty(0f).Max();
-        uint need = best > 0 ? (uint)MathF.Ceiling((100f - tn!.Charge) * 5f / best) : uint.MaxValue;
-        bool canWalkCharge = inv is not null && inv.ReservedPackets == 0 && useful >= Math.Min(100u, need)
-            && Now >= _keepRetryAt && _conn.Db.OutboundStream.Owner.Find(_me) is null;
+        var invPick = PickLink(low, inv?.Composition, w3);
+        bool canWalkCharge = false;
+        if (invPick.HasValue && inv is not null)
+        {
+            var (ps, pt, pe) = invPick.Value;
+            var pf = BotWorld.TunnelFrequency(ps.Direction);
+            uint useful = (uint)inv.Composition.Where(w => Frequencies.Efficiency(w.Frequency, pf, w3) > 0f).Sum(w => (long)w.Count);
+            uint need = (uint)MathF.Ceiling((100f - pt.Charge) * 5f / pe);
+            canWalkCharge = inv.ReservedPackets == 0 && useful >= Math.Min(100u, need)
+                && Now >= _keepRetryAt && _conn.Db.OutboundStream.Owner.Find(_me) is null;
+        }
         if (canWalkCharge)
         {
+            var (link, tn, best) = invPick!.Value;
+            LogSkip(low, link, tn, best, "inventory");
             if (_keepTarget != link.SpireId)
                 _log($"Keeper: {SpireName(link.SpireId)} at {tn!.Charge:F1} is below {threshold:F0}; walking under it to charge from the inventory ({InventoryText()}).");
             _keepTarget = link.SpireId;
@@ -321,14 +345,54 @@ public sealed class Miner
             return true;
         }
         // From storage, while the bot keeps mining.
-        if (_conn.Db.StorageDevice.Owner.Find(_me) is StorageDevice d && _storer.CanShip(d) && Total(d.Reserved) == 0)
-            _storer.ShipFromStorage(d, true, link.SpireId);
+        if (_conn.Db.StorageDevice.Owner.Find(_me) is StorageDevice d && _storer.CanShip(d) && Total(d.Reserved) == 0
+            && PickLink(low, d.Composition, w3) is { } dp)
+        {
+            LogSkip(low, dp.s, dp.t, dp.e, $"device {d.DeviceId}");
+            _storer.ShipFromStorage(d, true, dp.s.SpireId);
+        }
         return false;
+    }
+
+    /// <summary>
+    /// The link with the best charge points per packet for <paramref name="held"/> (the best
+    /// efficiency among the held colors), ties to the lowest charge; the current keep target
+    /// wins ties. Null if nothing held charges any of them.
+    /// </summary>
+    (Spire s, Tunnel t, float e)? PickLink(List<(Spire s, Tunnel t)> links, List<WaveSample>? held, float w3)
+    {
+        if (held is null) return null;
+        (Spire s, Tunnel t, float e)? pick = null;
+        foreach (var (s, t) in links)
+        {
+            var f = BotWorld.TunnelFrequency(s.Direction);
+            float e = held.Where(w => w.Count > 0).Select(w => Frequencies.Efficiency(w.Frequency, f, w3)).DefaultIfEmpty(0f).Max();
+            if (e <= 0f) continue;
+            if (pick is not { } p || e > p.e + 1e-4f
+                || MathF.Abs(e - p.e) <= 1e-4f && (s.SpireId == _keepTarget || p.t.Charge > t.Charge && p.s.SpireId != _keepTarget))
+                pick = (s, t, e);
+        }
+        return pick;
+    }
+
+    /// <summary>Logs once per (pick, lowest) pair when the keeper passes over a lower link for a better match.</summary>
+    void LogSkip(List<(Spire s, Tunnel t)> low, Spire pick, Tunnel pt, float pe, string from)
+    {
+        var (ls, lt) = low[0];
+        if (ls.SpireId == pick.SpireId) return;
+        var key = $"{pick.SpireId}/{ls.SpireId}/{from}";
+        if (key == _keepSkipLogged) return;
+        _keepSkipLogged = key;
+        float le = 0f;
+        var held = from == "inventory" ? _conn.Db.Inventory.Owner.Find(_me)?.Composition : _conn.Db.StorageDevice.Owner.Find(_me)?.Composition;
+        if (held is not null)
+            le = held.Where(w => w.Count > 0).Select(w => Frequencies.Efficiency(w.Frequency, BotWorld.TunnelFrequency(ls.Direction), _storer.W3)).DefaultIfEmpty(0f).Max();
+        _log($"Keeper: skipping {SpireName(ls.SpireId)} at {lt.Charge:F1} (best efficiency {le:F2} from {from}) for {SpireName(pick.SpireId)} at {pt.Charge:F1} (efficiency {pe:F2}).");
     }
 
     static uint Total(List<WaveSample> c) => (uint)c.Sum(w => (long)w.Count);
 
-    bool Matches(Source s) => s.Composition.Any(w => w.Count > 0 && Frequencies.SameMode(w.Frequency, _crystal));
+    bool Matches(Source s) => s.Composition.Any(w => w.Count > 0 && _crystals.Any(c => Frequencies.SameMode(w.Frequency, c)));
 
     uint _worldId => BotWorld.Current(_conn, _me)?.WorldId ?? 0;
 

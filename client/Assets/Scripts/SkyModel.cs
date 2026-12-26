@@ -7,7 +7,7 @@ namespace SystemClient
     public enum SkyEntryKind { Existing, Potential }
 
     /// <summary>Codes match the LatticeSky shader (entry position .w).</summary>
-    public enum SkyEntryState { Linked = 0, Unlinked = 1, Charging = 2 }
+    public enum SkyEntryState { Linked = 0, Unlinked = 1, Charging = 2, Isolated = 3, Collapsed = 4 }
 
     /// <summary>Sky: drawn by the LatticeSky shader. Geometry: a real sphere (hybrid pass, not yet).</summary>
     public enum SkyRenderer { Sky, Geometry }
@@ -27,6 +27,8 @@ namespace SystemClient
         public Color Color;
         /// <summary>Charge fraction 0..1 of the potential slot's tunnel; 0 otherwise.</summary>
         public float Charge;
+        /// <summary>Brightness for Isolated and Collapsed entries (applied by the view; the shader uses the color as is).</summary>
+        public float Intensity;
         public SkyRenderer Renderer;
         /// <summary>World row id (Existing) or 0 (Potential).</summary>
         public uint WorldId;
@@ -40,6 +42,8 @@ namespace SystemClient
     /// row is there (only cardinal tunnels activate today, so only the 6 cardinal slots appear;
     /// edge and vertex slots assume the same rule). Nearest first, capped at settings.maxEntries.
     /// The renderer flag comes from settings.geometryMaxDistance (0 now: all Sky).
+    /// M1a: a world with a world_state row is Isolated (pulsing warning color) or Collapsed (a
+    /// grey, broken ring), whatever its link; the statuses come in as a world id → status map.
     /// Lists are reused, so a rebuild allocates only the enumerators of its inputs.
     /// </summary>
     public sealed class SkyModel
@@ -64,7 +68,8 @@ namespace SystemClient
         public IReadOnlyList<SkyEntry> Entries => entries;
 
         public void Build(Vector3Int current, uint currentWorldId, IEnumerable<World> worlds,
-                          IReadOnlyList<TunnelInput> tunnels, SkySettings settings)
+                          IReadOnlyList<TunnelInput> tunnels, SkySettings settings,
+                          IReadOnlyDictionary<uint, WorldStatus> statuses = null)
         {
             entries.Clear();
             existing.Clear();
@@ -86,6 +91,17 @@ namespace SystemClient
                 var offset = coords - current;
                 float k = offset.magnitude;
                 if (k <= 0f || k > settings.maxLatticeDistance) continue;
+                if (statuses != null && statuses.TryGetValue(w.WorldId, out var status))
+                {
+                    bool collapsed = status == WorldStatus.Collapsed;
+                    var e = Make(offset, k, SkyEntryKind.Existing,
+                        collapsed ? SkyEntryState.Collapsed : SkyEntryState.Isolated,
+                        collapsed ? settings.collapsedColor : settings.isolatedColor,
+                        collapsed ? 0f : settings.isolatedPulseHz, w.WorldId, settings);
+                    e.Intensity = collapsed ? settings.collapsedIntensity : settings.isolatedIntensity;
+                    entries.Add(e);
+                    continue;
+                }
                 bool isLinked = linkColor.TryGetValue(w.WorldId, out var color);
                 entries.Add(Make(offset, k, SkyEntryKind.Existing,
                     isLinked ? SkyEntryState.Linked : SkyEntryState.Unlinked,

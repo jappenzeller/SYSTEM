@@ -13,6 +13,9 @@ namespace SystemClient
     /// Slice 4: the local storage device's contents (per color, total, +reserved), and the
     /// nearest tunnel's color, status and charge (refreshed a few times a second).
     /// Slice 5: the nearest tunnel is on the current world; Active tunnels show their linked world.
+    /// M1a: the tunnel line warns below tuning.keeper_threshold and shows what a charge would do:
+    /// points for the inventory (C) and the device (V), packets × efficiency / 5 capped at the
+    /// deficit (LivingRules.ExpectedCharge). A device stream line: "Shipping N of M to ...".
     /// </summary>
     public sealed class InventoryHud : MonoBehaviour
     {
@@ -31,6 +34,8 @@ namespace SystemClient
         [SerializeField] Text tunnelText;
         [Tooltip("Slice 5b: the local outbound stream.")]
         [SerializeField] Text outboundText;
+        [Tooltip("M1a: the local device stream.")]
+        [SerializeField] Text deviceStreamText;
         [SerializeField] float tunnelRefreshSeconds = 0.25f;
 
         readonly List<GameObject> rows = new();
@@ -85,6 +90,7 @@ namespace SystemClient
                 nextTunnelRefresh = Time.unscaledTime + tunnelRefreshSeconds;
                 UpdateTunnel(me);
                 UpdateOutbound(me);
+                UpdateDeviceStream(me);
             }
             if (!dirty) return;
             dirty = false;
@@ -135,12 +141,40 @@ namespace SystemClient
             if (best == null) { tunnelText.text = ""; return; }
             var t = bootstrap.Connection.Db.Tunnel.SpireId.Find(best.SpireId);
             string color = ColorName(DirectionInfo.Color(best.Direction));
-            string linked = t != null && t.Status == TunnelStatus.Active && t.ConnectedWorldId is uint to
-                ? $"\nLinked to {currentWorld.Describe(to)}"
-                : "";
-            tunnelText.text = t == null
-                ? $"Tunnel {best.Direction} ({color}): ?"
-                : $"Tunnel {best.Direction} ({color}): {t.Charge:0.#} / 100, {t.Status}{linked}";
+            if (t == null) { tunnelText.text = $"Tunnel {best.Direction} ({color}): ?"; return; }
+            var conn = bootstrap.Connection;
+            bool active = t.Status == TunnelStatus.Active;
+            float threshold = LivingRules.KeeperThreshold(conn);
+            string linked = active && t.ConnectedWorldId is uint to ? $"\nLinked to {currentWorld.Describe(to)}" : "";
+            string warning = active && t.Charge < threshold ? $"  <color=#ff8c1a>below {threshold:0}, decaying</color>" : "";
+            string expect = "";
+            if (t.Charge < WorldConstants.TunnelChargeMax && DirectionInfo.Frequency(best.Direction) is float f)
+            {
+                float w3 = LivingRules.HarmonicW3(conn);
+                var inv = conn.Db.Inventory.Owner.Find(me);
+                var dev = conn.Db.StorageDevice.Owner.Find(me);
+                var (ip, iu) = inv == null ? (0f, 0u) : LivingRules.ExpectedCharge(inv.Composition, f, active, t.Charge, w3);
+                var (dp, du) = dev == null ? (0f, 0u) : LivingRules.ExpectedCharge(dev.Composition, f, active, t.Charge, w3);
+                expect = $"\nC: +{ip:0.#} pts ({iu} from inventory)\nV: +{dp:0.#} pts ({du} from device)";
+            }
+            tunnelText.text = $"Tunnel {best.Direction} ({color}): {t.Charge:0.#} / 100, {t.Status}{warning}{linked}{expect}";
+        }
+
+        void UpdateDeviceStream(Identity me)
+        {
+            var conn = bootstrap.Connection;
+            var d = conn.Db.StorageDevice.Owner.Find(me);
+            var ds = d == null ? null : conn.Db.DeviceStream.DeviceId.Find(d.DeviceId);
+            if (ds == null) { deviceStreamText.text = ""; return; }
+            uint n = 0;
+            foreach (var s in ds.Remaining) n += s.Count;
+            string target = ds.Target switch
+            {
+                DeviceTarget.Tunnel(var id) when conn.Db.Spire.SpireId.Find(id) is Spire sp => $"{sp.Direction} tunnel",
+                DeviceTarget.Device(var id) => $"device {id}",
+                _ => "?",
+            };
+            deviceStreamText.text = $"Shipping {n} of {ds.TotalPackets} to {target}, B cancels";
         }
 
         void UpdateOutbound(Identity me)

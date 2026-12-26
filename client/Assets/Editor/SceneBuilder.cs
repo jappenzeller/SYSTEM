@@ -382,8 +382,8 @@ namespace SystemClient.Editor
             message.alignment = TextAnchor.MiddleCenter;
             message.color = new Color(1f, 0.9f, 0.5f);
             var hint = MakeText(res, font, canvasGo.transform, "Mining Hint",
-                "E: mine / stop     P: place storage     T: stream inventory to storage     C: charge tunnel     X: cancel stream     F: travel", 20,
-                Vector2.zero, new Vector2(1400f, 36f));
+                "E: mine / stop     P: place storage     T: stream inventory to storage     C: charge tunnel     X: cancel stream     F: travel     V: ship from storage     B: cancel ship", 20,
+                Vector2.zero, new Vector2(1700f, 36f));
             var hrt = hint.GetComponent<RectTransform>();
             hrt.anchorMin = hrt.anchorMax = hrt.pivot = new Vector2(0.5f, 0f);
             hrt.anchoredPosition = new Vector2(0f, 24f);
@@ -402,6 +402,22 @@ namespace SystemClient.Editor
             var storageInput = canvasGo.AddComponent<StorageController>();
             Set(storageInput, "bootstrap", bootstrap);
             Set(storageInput, "message", hudMessage);
+            Set(storageInput, "registry", registry);
+            Set(storageInput, "currentWorld", currentWorld);
+
+            // M1a: isolation countdown banner (top center) and the collapse message.
+            var banner = MakeText(res, font, canvasGo.transform, "World Status Banner", "", 28,
+                Vector2.zero, new Vector2(1100f, 40f));
+            var brt = banner.GetComponent<RectTransform>();
+            brt.anchorMin = brt.anchorMax = brt.pivot = new Vector2(0.5f, 1f);
+            brt.anchoredPosition = new Vector2(0f, -16f);
+            banner.alignment = TextAnchor.MiddleCenter;
+            banner.color = new Color(1f, 0.55f, 0.1f);
+            var worldStatus = canvasGo.AddComponent<WorldStatusHud>();
+            Set(worldStatus, "bootstrap", bootstrap);
+            Set(worldStatus, "currentWorld", currentWorld);
+            Set(worldStatus, "message", hudMessage);
+            Set(worldStatus, "bannerText", banner);
 
             var travelInput = canvasGo.AddComponent<TravelController>();
             Set(travelInput, "bootstrap", bootstrap);
@@ -415,7 +431,7 @@ namespace SystemClient.Editor
             var hrt2 = hudGo.GetComponent<RectTransform>();
             hrt2.anchorMin = hrt2.anchorMax = hrt2.pivot = new Vector2(1f, 1f);
             hrt2.anchoredPosition = new Vector2(-16f, -12f);
-            hrt2.sizeDelta = new Vector2(360f, 0f);
+            hrt2.sizeDelta = new Vector2(430f, 0f);
             hudGo.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.55f);
             var vlg = hudGo.AddComponent<VerticalLayoutGroup>();
             vlg.padding = new RectOffset(14, 14, 10, 10);
@@ -437,10 +453,12 @@ namespace SystemClient.Editor
             var storageLine = HudText(res, font, hudGo.transform, "Storage", "Storage: none (P to place)", 20);
             storageLine.GetComponent<LayoutElement>().preferredHeight = 2 * 20 + 12f;
             var tunnelLine = HudText(res, font, hudGo.transform, "Tunnel", "", 20);
-            // Two lines: the tunnel, then the linked world for Active tunnels.
-            tunnelLine.GetComponent<LayoutElement>().preferredHeight = 2 * 20 + 12f;
+            // Up to four lines: the tunnel, the linked world for Active tunnels, what C and V would add.
+            tunnelLine.GetComponent<LayoutElement>().preferredHeight = 4 * 20 + 16f;
             var outboundLine = HudText(res, font, hudGo.transform, "Outbound", "", 20);
             outboundLine.color = new Color(1f, 0.85f, 0.4f);
+            var deviceStreamLine = HudText(res, font, hudGo.transform, "Device Stream", "", 20);
+            deviceStreamLine.color = new Color(1f, 0.85f, 0.4f);
 
             var hud = canvasGo.AddComponent<InventoryHud>();
             Set(hud, "bootstrap", bootstrap);
@@ -454,6 +472,7 @@ namespace SystemClient.Editor
             Set(hud, "tunnelText", tunnelLine);
             Set(hud, "currentWorld", currentWorld);
             Set(hud, "outboundText", outboundLine);
+            Set(hud, "deviceStreamText", deviceStreamLine);
         }
 
         static Text HudText(DefaultControls.Resources res, Font font, Transform parent, string name, string text, int size)

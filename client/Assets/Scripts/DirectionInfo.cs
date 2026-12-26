@@ -54,6 +54,23 @@ namespace SystemClient
             return axes switch { 1 => SpireClass.Cardinal, 2 => SpireClass.Edge, _ => SpireClass.Vertex };
         }
 
+        /// <summary>The tunnel's frequency (its color on the wheel); null for white (vertex) tunnels.</summary>
+        public static float? Frequency(Direction d)
+        {
+            var s = Signs(d);
+            bool x = s.x != 0, y = s.y != 0, z = s.z != 0;
+            return (x, y, z) switch
+            {
+                (true, false, false) => FrequencyInfo.Red,
+                (true, true, false) => FrequencyInfo.Yellow,
+                (false, true, false) => FrequencyInfo.Green,
+                (false, true, true) => FrequencyInfo.Cyan,
+                (false, false, true) => FrequencyInfo.Blue,
+                (true, false, true) => FrequencyInfo.Magenta,
+                _ => null,
+            };
+        }
+
         public static Color Color(Direction d)
         {
             var s = Signs(d);

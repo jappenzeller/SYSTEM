@@ -38,6 +38,22 @@ namespace SystemClient
 
         public static bool SameMode(float a, float b) => Distance(a, b) < Tolerance;
 
+        /// <summary>
+        /// Mirror of the server's wave::efficiency (M1a harmonics): with Δ the circular distance,
+        /// e = w1·(1+cos Δ)/2 + w3·(1+cos 3Δ)/2, w1 = 1 − w3. Same color 1, neighbor 0.75, two
+        /// steps 0.25, complement 0 (w3 = 0); white tunnels (null) 0.
+        /// </summary>
+        public static float Efficiency(float packet, float? tunnel, float w3)
+        {
+            if (tunnel is not float t) return 0f;
+            float d = Distance(packet, t);
+            w3 = Mathf.Clamp01(w3);
+            float e = (1f - w3) * (1f + Mathf.Cos(d)) / 2f + w3 * (1f + Mathf.Cos(3f * d)) / 2f;
+            if (e < 1e-4f) return 0f;
+            if (SameMode(packet, t) && w3 == 0f) return 1f;
+            return Mathf.Min(e, 1f);
+        }
+
         /// <summary>Base color index 0..5 (Red, Yellow, Green, Cyan, Blue, Magenta), or -1.</summary>
         public static int BaseIndex(float f)
         {

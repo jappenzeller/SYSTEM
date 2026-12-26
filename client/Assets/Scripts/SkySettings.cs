@@ -67,6 +67,16 @@ namespace SystemClient
         [Tooltip("Dashes around the ring.")]
         public float dashCount = 24f;
 
+        [Header("Isolated world (M1a; no bloom: peak below 0.75)")]
+        public Color isolatedColor = new Color(1f, 0.45f, 0.05f, 1f);
+        [Range(0f, 0.75f)] public float isolatedIntensity = 0.7f;
+        [Tooltip("Pulses per second.")]
+        public float isolatedPulseHz = 0.8f;
+
+        [Header("Collapsed world (M1a; dead: grey, broken ring, no bloom)")]
+        public Color collapsedColor = new Color(0.45f, 0.45f, 0.45f, 1f);
+        [Range(0f, 0.75f)] public float collapsedIntensity = 0.3f;
+
         [Header("Ambient light, linear (SceneBuilder applies them as a trilight; values measured from the old default sky's ambient probe)")]
         public Color ambientSkyColor = new Color(0.139f, 0.218f, 0.376f, 1f);
         public Color ambientEquatorColor = new Color(0.195f, 0.246f, 0.329f, 1f);
