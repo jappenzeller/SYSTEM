@@ -53,12 +53,29 @@ namespace SystemClient
             };
         }
 
+        bool closedPendingLock;
+
+        bool HasCrystal(Identity me)
+        {
+            foreach (var _ in bootstrap.Connection.Db.Crystal.Owner.Filter(me)) return true;
+            return false;
+        }
+
         void Update()
         {
             bool show = bootstrap.SubscriptionApplied
                         && bootstrap.LocalIdentity.HasValue
                         && registry.LocalRow == null;
             if (panelRoot.activeSelf != show) panelRoot.SetActive(show);
+            // Joined (the panel closed): lock and hide the cursor once the controller exists.
+            if (show) closedPendingLock = true;
+            else if (closedPendingLock && registry.LocalController != null)
+            {
+                closedPendingLock = false;
+                // Only if no crystal is needed: otherwise the crystal panel opens next and keeps
+                // the cursor free (it locks when it closes).
+                if (bootstrap.LocalIdentity is Identity me && HasCrystal(me)) registry.LocalController.RequestLock();
+            }
             if (show) joinButton.interactable = !pending;
         }
 

@@ -52,8 +52,8 @@ namespace SystemClient
             var keyboard = Keyboard.current;
             if (keyboard == null || !keyboard.eKey.wasPressedThisFrame) return;
             if (bootstrap.Connection == null || bootstrap.LocalIdentity is not Identity me) return;
-            var capsule = registry.CapsuleOf(me);
-            if (capsule == null) return;
+            var avatar = registry.AvatarOf(me);
+            if (avatar == null) return;
 
             var conn = bootstrap.Connection;
             if (conn.Db.MiningSession.Miner.Find(me) != null)
@@ -73,7 +73,7 @@ namespace SystemClient
             foreach (var s in conn.Db.Source.Iter())
             {
                 if (!currentWorld.IsCurrent(s.WorldId) || !Matches(s, crystals)) continue;
-                float d = Vector3.Distance(capsule.position, SourceRegistry.LivePosition(s, now));
+                float d = Vector3.Distance(avatar.position, SourceRegistry.LivePosition(s, now));
                 if (d <= MiningRange && d < bestDistance) { best = s; bestDistance = d; }
             }
             if (best == null)

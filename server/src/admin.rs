@@ -4,7 +4,8 @@
 //!   its caller (the database owner) on a fresh database.
 //! - `server_config` (public singleton, `id` 0): the environment. A missing row means
 //!   `Production`.
-//! - `bot_account` (private): registered bots, `Qai` or `TestSpawn`.
+//! - `bot_account` (public since visuals pass 3: clients show QAI and test spawns): registered
+//!   bots, `Qai` or `TestSpawn`.
 //!
 //! `require_may_act` is the one gate used by `join` and every gameplay reducer: a
 //! `TestSpawn` caller is refused unless the environment is `Local` or `Test`. Scheduled
@@ -60,7 +61,7 @@ pub struct ServerConfig {
     pub environment: Environment,
 }
 
-#[spacetimedb::table(accessor = bot_account)]
+#[spacetimedb::table(accessor = bot_account, public)]
 pub struct BotAccount {
     #[primary_key]
     pub identity: Identity,

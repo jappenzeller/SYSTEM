@@ -40,6 +40,7 @@ public sealed class Miner
     // M1a keeper (QAI by default, spawns with --Keeper).
     bool _testShipDone;
     bool _testChargeOtherDone;
+    bool _yellowTried;
     uint? _keepTarget;
     bool _keepCharging;
     bool _keepStopSent;
@@ -68,6 +69,14 @@ public sealed class Miner
         _config = config;
         _log = log;
         _colorName = config.ResolvedCrystalColor;
+        // Starting crystals are primaries only (visuals pass 3): Red, Green or Blue. Anything
+        // else is refused with a log line and the name default is used instead.
+        if (!BotConfig.StartingColors.Contains(_colorName, StringComparer.OrdinalIgnoreCase))
+        {
+            var fallback = config.DefaultCrystalColor;
+            log($"CrystalColor '{_colorName}' refused: a starting crystal must be Red, Green or Blue; using {fallback}.");
+            _colorName = fallback;
+        }
         _startCrystal = Frequencies.Parse(_colorName)
             ?? throw new ArgumentException($"CrystalColor '{_colorName}' is not a base color");
         _storer = new Storer(conn, me, config, log, _startCrystal);
@@ -140,8 +149,8 @@ public sealed class Miner
                 _crystalRequested = true;
                 if (_config.TestCrystalChecks)
                 {
-                    _log("TestCrystalChecks: calling choose_starting_crystal(0.5), expecting \"not one of the six base colors\".");
-                    _conn.Reducers.ChooseStartingCrystal(0.5f);
+                    _log("TestCrystalChecks: calling choose_starting_crystal(Yellow), expecting \"not a starting color\".");
+                    _conn.Reducers.ChooseStartingCrystal(Frequencies.Parse("Yellow")!.Value);
                 }
                 _log($"No crystal; calling choose_starting_crystal({_colorName}).");
                 _conn.Reducers.ChooseStartingCrystal(_startCrystal);
@@ -152,6 +161,14 @@ public sealed class Miner
                 }
             }
             return;
+        }
+        if (_config.TestCrystalChecks && !_yellowTried)
+        {
+            // Visuals pass 3: the server checks the color before "already have", so a bot that
+            // has a crystal can still check the primaries-only rule.
+            _yellowTried = true;
+            _log("TestCrystalChecks: calling choose_starting_crystal(Yellow), expecting \"not a starting color (Red, Green or Blue)\".");
+            _conn.Reducers.ChooseStartingCrystal(Frequencies.Parse("Yellow")!.Value);
         }
         // The crystals come from the server rows, never from the config (M1a part 2 fix).
         if (crystals.Count != _crystals.Count || crystals.Any(c => !_crystals.Any(k => Frequencies.SameMode(k, c.Frequency))))

@@ -24,7 +24,7 @@ States (all eased, no snapping):
 |---|---|
 | Idle | Slow orbits (period about 4 s); core at normal glow (below bloom). |
 | Walking | Orbits speed up with speed; satellites lag slightly behind the motion. |
-| Mining | Core brightens above the bloom threshold; satellites spin fast; the mining beam starts at the core's front. |
+| Mining | Core brightens above the bloom threshold; the crystal satellite moves out between the probe and the source and the beam runs from it (see below); the other satellites spin faster. |
 | Sending or charging | Satellites flash briefly in the colors leaving (one pulse per stream pulse). Optional if cheap. |
 
 Remote players: speed from position changes (already smoothed in `RemotePlayerView`); mining from `MiningSession` rows; crystal from `Crystal` rows.
@@ -48,6 +48,16 @@ Remote players: speed from position changes (already smoothed in `RemotePlayerVi
 - `PlayerRegistry` instantiates the prefab instead of the capsule; `CapsuleOf` becomes `AvatarOf` (all callers updated); the mining beam origin comes from the probe's front point.
 - Reuse the glow shader and bloom settings from visuals pass 1; the solid inner core uses a simple emissive material.
 - Swappable art: the prefab is the one place the look lives; a Blender or Asset Store model can replace it later.
+
+## The crystal is a satellite (Jim, 2026-12-26)
+
+The mining crystal looks like one of the probe's orbitals: the satellite of the crystal's color (starting crystals are R, G or B, so it's always one of the three) **is** the crystal. It's drawn a little larger than the others and faceted (an octahedron), so it reads as the crystal.
+
+- **Mining:** the crystal leaves its orbit and moves onto the line from the probe's core to the source being mined, a fixed distance from the core (default 2.5 units), and holds that place as the player moves: it stays between the player and the source, eased so it doesn't jitter. The **mining beam runs from the crystal to the source** (no longer from the probe). A faint tether from the core to the crystal is optional; try it and keep it only if it reads well.
+- **Stop mining:** the crystal eases back into its orbit.
+- **Remote players:** same, from their `MiningSession` rows.
+- **Later, several crystals:** each crystal is a satellite; the one mining leaves orbit.
+- **QAI:** its crystal (Green today) is the green one of its six satellites and does the same.
 
 ## Solid discs (Jim, 2026-12-26)
 
@@ -88,7 +98,8 @@ At character creation a player picks only a primary: Red, Green or Blue. The sec
 
 ## Acceptance check
 
-1. Editor: Jim sees his probe from the camera (core in his crystal color, satellites orbiting, visor shows facing), walks (orbits speed up), mines (core brightens, beam from the front).
+1. Mining: the crystal satellite moves out between Jim's probe and the source, holds that line while he walks around the source, the beam runs from the crystal to the source, and it returns to orbit when mining stops.
+1b. Editor: Jim sees his probe from the camera (core in his crystal color, satellites orbiting, visor shows facing), walks (orbits speed up), mines (core brightens, beam from the front).
 2. Remote players: a roster bot's probe walks and mines with the right color and a nameplate; a spawn shows "test".
 3. QAI: six satellites, the hue-cycling core, always glowing, "QAI" nameplate.
 4. Bloom rule holds: idle probes don't bloom, mining cores and QAI do.

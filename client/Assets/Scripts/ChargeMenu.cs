@@ -101,7 +101,8 @@ namespace SystemClient
         void Close()
         {
             panelRoot.SetActive(false);
-            if (registry.LocalController != null) registry.LocalController.CursorLockAllowed = true;
+            // Closing by any means re-locks and hides the cursor (visuals pass 3).
+            if (registry.LocalController != null) registry.LocalController.RequestLock();
         }
 
         /// <summary>One row's widgets; built once per (source, world), then updated in place.</summary>

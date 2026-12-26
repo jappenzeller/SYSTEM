@@ -27,6 +27,7 @@ namespace SpacetimeDB.Types
     {
         public RemoteTables(DbConnection conn)
         {
+            AddTable(BotAccount = new(conn));
             AddTable(Circuit = new(conn));
             AddTable(Crystal = new(conn));
             AddTable(DeviceStream = new(conn));
@@ -541,6 +542,7 @@ namespace SpacetimeDB.Types
 
         internal static string[] AllTablesSqlQueries() => new string[]
         {
+            new QueryBuilder().From.BotAccount().ToSql(),
             new QueryBuilder().From.Circuit().ToSql(),
             new QueryBuilder().From.Crystal().ToSql(),
             new QueryBuilder().From.DeviceStream().ToSql(),
@@ -565,6 +567,7 @@ namespace SpacetimeDB.Types
 
     public sealed class From
     {
+        public global::SpacetimeDB.Table<BotAccount, BotAccountCols, BotAccountIxCols> BotAccount() => new("bot_account", new BotAccountCols("bot_account"), new BotAccountIxCols("bot_account"));
         public global::SpacetimeDB.Table<Circuit, CircuitCols, CircuitIxCols> Circuit() => new("circuit", new CircuitCols("circuit"), new CircuitIxCols("circuit"));
         public global::SpacetimeDB.Table<Crystal, CrystalCols, CrystalIxCols> Crystal() => new("crystal", new CrystalCols("crystal"), new CrystalIxCols("crystal"));
         public global::SpacetimeDB.Table<DeviceStream, DeviceStreamCols, DeviceStreamIxCols> DeviceStream() => new("device_stream", new DeviceStreamCols("device_stream"), new DeviceStreamIxCols("device_stream"));

@@ -28,6 +28,9 @@ namespace SystemClient.Editor
         const string SourcePrefabPath = "Assets/Legacy/Prefabs/WavePacketSource_Prefab.prefab";
         const string CircuitPrefabPath = "Assets/Legacy/Prefabs/WorldCircuit.prefab";
         const string GlowShaderName = "SYSTEM/GlowAdditive";
+        const string DiscShaderName = "SYSTEM/DiscBody";
+        const string TextShaderName = "SYSTEM/TextWorld";
+        const string ProbeSettingsPath = "Assets/Settings/ProbeSettings.asset";
         const string GlowSettingsPath = "Assets/Settings/GlowSettings.asset";
         const string SkyShaderName = "SYSTEM/LatticeSky";
         const string SkySettingsPath = "Assets/Settings/SkySettings.asset";
@@ -53,12 +56,20 @@ namespace SystemClient.Editor
                 ?? throw new System.InvalidOperationException($"Missing {SourcePrefabPath}");
             var circuitPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(CircuitPrefabPath)
                 ?? throw new System.InvalidOperationException($"Missing {CircuitPrefabPath}");
-            var discMat = GlowMaterial("WavePacketDisc", glow.discIntensity, cull: 2f, soft: 0f);
+            // Visuals pass 3: discs get a semi-opaque body under the glow (SYSTEM/DiscBody).
+            var discMat = DiscMaterial("WavePacketDisc", glow.discIntensity, cull: 2f, soft: 0f);
+            var orbitalMat = DiscMaterial("StorageOrbital", 1f, cull: 2f, soft: 0.5f);
+            var textMat = GetOrCreateShaderMaterial("TextWorld", TextShaderName);
+            var probeSolidMat = GetOrCreateShaderMaterial("ProbeSolid", "Universal Render Pipeline/Unlit");
+            var probeGlowMat = GlowMaterial("ProbeGlow", 1f, cull: 2f, soft: 1f);
+            var probeVisorMat = GlowMaterial("ProbeVisor", 1f, cull: 0f, soft: 0f);
+            var labelFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            var probeSettings = GetProbeSettings();
+            var probePrefab = ProbeAssets.BuildProbePrefab(probeSettings, probeSolidMat, probeGlowMat, probeVisorMat, textMat, labelFont)
+                .GetComponent<PlayerProbeView>();
+            var storagePrefab = ProbeAssets.BuildStoragePrefab(orbitalMat, textMat, labelFont);
             var trailMat = GlowMaterial("DiscTrail", glow.trailIntensity, cull: 0f, soft: 0f);
             var beamMat = GetOrCreateShaderMaterial("MiningBeam", "Universal Render Pipeline/Unlit");
-            var storageMat = GetOrCreateMaterial("StorageDevice", new Color(0.5f, 0.5f, 0.5f));
-            var localMat = GetOrCreateMaterial("LocalPlayer", new Color(0.95f, 0.65f, 0.15f));
-            var remoteMat = GetOrCreateMaterial("RemotePlayer", new Color(0.2f, 0.6f, 0.95f));
             var volumeProfile = GetVolumeProfile();
             // Visuals pass 2: the lattice sky replaces the default skybox.
             var skyMat = GetOrCreateShaderMaterial("LatticeSky", SkyShaderName);
@@ -68,6 +79,8 @@ namespace SystemClient.Editor
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             // Load again after NewScene: a just-created asset can be unloaded by it.
             glow = GetGlowSettings();
+            probePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(ProbeAssets.ProbePrefabPath).GetComponent<PlayerProbeView>();
+            storagePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(ProbeAssets.StoragePrefabPath);
             sky = GetSkySettings();
             var reflection = GetEnvironmentReflection(sky);
 
@@ -136,8 +149,7 @@ namespace SystemClient.Editor
             Set(registry, "bootstrap", bootstrap);
             Set(registry, "currentWorld", currentWorld);
             Set(registry, "cameraFollow", cameraFollow);
-            Set(registry, "localMaterial", localMat);
-            Set(registry, "remoteMaterial", remoteMat);
+            Set(registry, "probePrefab", probePrefab);
 
             // Spires: distribution spheres and tunnel rings, parented under this object.
             var spiresGo = new GameObject("Spires");
@@ -187,8 +199,9 @@ namespace SystemClient.Editor
             var storage = storageGo.AddComponent<StorageRegistry>();
             Set(storage, "bootstrap", bootstrap);
             Set(storage, "currentWorld", currentWorld);
-            Set(storage, "deviceMaterial", storageMat);
-            Set(storage, "labelFont", Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"));
+            Set(storage, "settings", glow);
+            Set(storage, "devicePrefab", storagePrefab);
+            Set(storage, "textMaterial", textMat);
 
             var transfersGo = new GameObject("Transfers");
             var transfers = transfersGo.AddComponent<TransferRegistry>();
@@ -317,8 +330,8 @@ namespace SystemClient.Editor
 
         static readonly (string Name, float Frequency)[] BaseColors =
         {
-            ("Red", FrequencyInfo.Red), ("Yellow", FrequencyInfo.Yellow), ("Green", FrequencyInfo.Green),
-            ("Cyan", FrequencyInfo.Cyan), ("Blue", FrequencyInfo.Blue), ("Magenta", FrequencyInfo.Magenta),
+            // Visuals pass 3: starting crystals are primaries only.
+            ("Red", FrequencyInfo.Red), ("Green", FrequencyInfo.Green), ("Blue", FrequencyInfo.Blue),
         };
 
         /// <summary>M1a final: the charge menu (ChargeMenu): a centered panel with source buttons and a scroll list.</summary>
@@ -413,13 +426,13 @@ namespace SystemClient.Editor
                 new Vector2(0f, 60f), new Vector2(700f, 36f));
             hint.alignment = TextAnchor.MiddleCenter;
 
-            var buttons = new Button[6];
-            for (int i = 0; i < 6; i++)
+            var buttons = new Button[BaseColors.Length];
+            for (int i = 0; i < BaseColors.Length; i++)
             {
                 var b = DefaultControls.CreateButton(res);
                 b.name = $"{BaseColors[i].Name} Button";
                 b.transform.SetParent(panelGo.transform, false);
-                Place(b, new Vector2(-300f + i * 120f, -10f), new Vector2(110f, 70f));
+                Place(b, new Vector2((i - (BaseColors.Length - 1) * 0.5f) * 140f, -10f), new Vector2(120f, 70f));
                 var color = FrequencyInfo.HueColor(BaseColors[i].Frequency);
                 b.GetComponent<Image>().color = color;
                 var text = b.GetComponentInChildren<Text>(true);
@@ -654,6 +667,28 @@ namespace SystemClient.Editor
             mat.SetFloat("_Soft", soft);
             EditorUtility.SetDirty(mat);
             return mat;
+        }
+
+        /// <summary>A SYSTEM/DiscBody material (body under glow) with the glow's per-material values.</summary>
+        static Material DiscMaterial(string name, float intensity, float cull, float soft)
+        {
+            var mat = GetOrCreateShaderMaterial(name, DiscShaderName);
+            mat.SetColor("_Color", Color.white);
+            mat.SetFloat("_Intensity", intensity);
+            mat.SetFloat("_Fade", 1f);
+            mat.SetFloat("_Cull", cull);
+            mat.SetFloat("_Soft", soft);
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+
+        static ProbeSettings GetProbeSettings()
+        {
+            var settings = AssetDatabase.LoadAssetAtPath<ProbeSettings>(ProbeSettingsPath);
+            if (settings != null) return settings;
+            settings = ScriptableObject.CreateInstance<ProbeSettings>();
+            AssetDatabase.CreateAsset(settings, ProbeSettingsPath);
+            return settings;
         }
 
         static GlowSettings GetGlowSettings()

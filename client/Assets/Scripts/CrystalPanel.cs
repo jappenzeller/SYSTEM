@@ -15,15 +15,11 @@ namespace SystemClient
         [SerializeField] Bootstrap bootstrap;
         [SerializeField] PlayerRegistry registry;
         [SerializeField] GameObject panelRoot;
-        [Tooltip("Six buttons in base-color order: Red, Yellow, Green, Cyan, Blue, Magenta.")]
-        [SerializeField] Button[] colorButtons = new Button[6];
+        [Tooltip("Three buttons in order: Red, Green, Blue (starting crystals are primaries only).")]
+        [SerializeField] Button[] colorButtons = new Button[3];
         [SerializeField] Text errorText;
 
-        static readonly float[] BaseFrequencies =
-        {
-            FrequencyInfo.Red, FrequencyInfo.Yellow, FrequencyInfo.Green,
-            FrequencyInfo.Cyan, FrequencyInfo.Blue, FrequencyInfo.Magenta,
-        };
+        readonly float[] startingFrequencies = { FrequencyInfo.Red, FrequencyInfo.Green, FrequencyInfo.Blue };
 
         bool pending;
 
@@ -32,7 +28,7 @@ namespace SystemClient
             bootstrap.ConnectionBuilt += OnConnectionBuilt;
             for (int i = 0; i < colorButtons.Length; i++)
             {
-                float f = BaseFrequencies[i];
+                float f = startingFrequencies[i];
                 colorButtons[i].onClick.AddListener(() => Choose(f));
             }
             errorText.text = "";
@@ -75,9 +71,13 @@ namespace SystemClient
             if (panelRoot.activeSelf != show) panelRoot.SetActive(show);
             // Only on a change, so other panels (the charge menu) can also hold the cursor.
             var controller = registry.LocalController;
+            // While shown, hold the cursor free every frame (another panel closing must not lock it).
+            if (controller != null && show) controller.CursorLockAllowed = false;
             if (controller != null && (controller != lastController || show != lastShow))
             {
-                controller.CursorLockAllowed = !show;
+                // Closing (a crystal chosen) re-locks and hides the cursor (visuals pass 3).
+                if (!show && lastShow && controller == lastController) controller.RequestLock();
+                else controller.CursorLockAllowed = !show;
                 lastController = controller;
                 lastShow = show;
             }

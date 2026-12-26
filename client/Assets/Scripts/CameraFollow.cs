@@ -22,7 +22,7 @@ namespace SystemClient
         [SerializeField] float minElevation = 15f;
         [SerializeField] float maxElevation = 80f;
 
-        /// <summary>Set by PlayerRegistry when the local player's capsule exists.</summary>
+        /// <summary>Set by PlayerRegistry when the local player's avatar exists.</summary>
         public Transform Target { get; set; }
 
         bool snapped;

@@ -1,0 +1,44 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 687e940d7a452fd41b90ce98b9dccc41, type: 3}
+  m_Name: ProbeSettings
+  m_EditorClassIdentifier: System.Client::SystemClient.ProbeSettings
+  coreDiameter: 1
+  coreHeight: 0.6
+  coreIdleIntensity: 0.9
+  coreMiningIntensity: 2.6
+  glowShellScale: 1.35
+  glowIdleIntensity: 0.5
+  glowMiningIntensity: 1.6
+  stateEase: 0.35
+  satelliteDiameter: 0.25
+  orbitRadius: 0.85
+  idlePeriod: 4
+  miningPeriod: 0.8
+  walkSpeedUp: 0.25
+  lagPerSpeed: 0.025
+  satelliteIntensity: 1.1
+  pulseIntensity: 2
+  pulseTime: 0.4
+  visorArcDegrees: 60
+  visorThickness: 0.06
+  visorIntensity: 1.2
+  qaiScale: 1.3
+  qaiHuePeriod: 20
+  qaiCoreIntensity: 1.8
+  qaiRingTilt: 35
+  nameplateHeight: 1.6
+  nameplateCharacterSize: 0.05
+  nameplateFadeStart: 45
+  nameplateFadeEnd: 60
+  nameplateColor: {r: 1, g: 1, b: 1, a: 1}
+  testTag: '  [test]'

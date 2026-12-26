@@ -11,7 +11,7 @@ namespace SystemClient
     /// Cursor: a click locks and hides it (a user gesture, so it also works in WebGL); Esc
     /// releases it. Mouse look only while locked. This component exists only once the local
     /// player has joined, so the cursor stays free while the join panel shows.
-    /// Travel: from the Travel call until the player row arrives with the new world, the capsule
+    /// Travel: from the Travel call until the player row arrives with the new world, the avatar
     /// holds still and sends no position (a pre-travel position would move the player back on
     /// the server). ArriveAt then places it at the row's pose.
     /// </summary>
@@ -31,6 +31,7 @@ namespace SystemClient
         float lastSendTime = float.NegativeInfinity;
         float lockRequestedAt = float.NegativeInfinity;
         float holdUntil = float.NegativeInfinity;
+        int lockRequestFrame = -1;
 
         /// <summary>True while waiting for a travel to land: no movement, no position sends.</summary>
         public bool Holding => Time.unscaledTime < holdUntil;
@@ -42,7 +43,7 @@ namespace SystemClient
             dirty = false;
         }
 
-        /// <summary>Travel failed: walk on from where the capsule is.</summary>
+        /// <summary>Travel failed: walk on from where the avatar is.</summary>
         public void EndHold() => holdUntil = float.NegativeInfinity;
 
         /// <summary>The player row moved to another world: take its pose and end the hold.</summary>
@@ -59,8 +60,24 @@ namespace SystemClient
         /// </summary>
         public bool CursorLockAllowed { get; set; } = true;
 
+        /// <summary>
+        /// A panel closed (visuals pass 3): allow the lock again, lock and hide the cursor. Esc in
+        /// the same frame is ignored (it was the panel's close key). In WebGL the browser grants
+        /// the lock on the next key or mouse release.
+        /// </summary>
+        public void RequestLock()
+        {
+            CursorLockAllowed = true;
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+            lockRequestedAt = Time.unscaledTime;
+            lockRequestFrame = Time.frameCount;
+            PointerLock.RequestOnNextInput();
+        }
+
         public void Init(DbConnection conn, Vector3 startPosition, Quaternion startRotation)
         {
+            PointerLock.InstallFullscreenKeyboardLock();
             connection = conn;
             Place(startPosition, startRotation);
         }
@@ -143,15 +160,16 @@ namespace SystemClient
 
             if (!CursorLockAllowed)
             {
-                if (Cursor.lockState != CursorLockMode.None)
+                if (Cursor.lockState != CursorLockMode.None || PointerLock.IsLocked)
                 {
                     Cursor.lockState = CursorLockMode.None;
                     Cursor.visible = true;
+                    PointerLock.Cancel(); // WebGL: drop a pending request, release the lock
                 }
                 return;
             }
 
-            if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
+            if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame && Time.frameCount != lockRequestFrame)
             {
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;

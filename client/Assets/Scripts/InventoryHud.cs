@@ -92,6 +92,7 @@ namespace SystemClient
                 UpdateTunnel(me);
                 UpdateOutbound(me);
                 UpdateDeviceStream(me);
+                if (panelRoot.activeSelf) UpdateTotal(me);
             }
             if (!dirty) return;
             dirty = false;
@@ -108,9 +109,32 @@ namespace SystemClient
             rows.Clear();
             foreach (var s in inv.Composition) rows.Add(MakeRow(s));
 
-            totalText.text = inv.ReservedPackets > 0
-                ? $"{inv.TotalPackets} / {Cap}   +{inv.ReservedPackets} incoming"
-                : $"{inv.TotalPackets} / {Cap}";
+            UpdateTotal(me);
+        }
+
+        /// <summary>
+        /// Visuals pass 3: "total / 300", then "+N arriving" (your mining flights in the air) and
+        /// "N sending" (your outbound stream's remainder plus your transfers in flight from the
+        /// inventory: storage sends and your own charges; a device's sends are not counted).
+        /// inventory.reserved_packets mixes both, so it isn't shown.
+        /// </summary>
+        void UpdateTotal(Identity me)
+        {
+            var conn = bootstrap.Connection;
+            var inv = conn.Db.Inventory.Owner.Find(me);
+            if (inv == null) return;
+            uint arriving = 0, sending = 0;
+            foreach (var f in conn.Db.PacketFlight.Iter())
+                if (f.Owner == me) foreach (var s in f.Composition) arriving += s.Count;
+            if (conn.Db.OutboundStream.Owner.Find(me) is OutboundStream st)
+                foreach (var s in st.Remaining) sending += s.Count;
+            foreach (var t in conn.Db.NetworkTransfer.Owner.Filter(me))
+                if (!(t.Kind == TransferKind.Charge && t.DeviceId != null))
+                    foreach (var s in t.Composition) sending += s.Count;
+            var text = $"{inv.TotalPackets} / {Cap}";
+            if (arriving > 0) text += $"   +{arriving} arriving";
+            if (sending > 0) text += $"   {sending} sending";
+            totalText.text = text;
         }
 
         void UpdateStorage(Identity me)
@@ -129,14 +153,14 @@ namespace SystemClient
 
         void UpdateTunnel(Identity me)
         {
-            var capsule = registry.CapsuleOf(me);
-            if (capsule == null || currentWorld.WorldId is not uint world) { tunnelText.text = ""; return; }
+            var avatar = registry.AvatarOf(me);
+            if (avatar == null || currentWorld.WorldId is not uint world) { tunnelText.text = ""; return; }
             Spire best = null;
             float bestD = float.MaxValue;
             foreach (var sp in bootstrap.Connection.Db.Spire.WorldId.Filter(world))
             {
                 var p = new Vector3(sp.SpherePosition.X, sp.SpherePosition.Y, sp.SpherePosition.Z);
-                float d = Vector3.Distance(p, capsule.position);
+                float d = Vector3.Distance(p, avatar.position);
                 if (d < bestD) { bestD = d; best = sp; }
             }
             if (best == null) { tunnelText.text = ""; return; }

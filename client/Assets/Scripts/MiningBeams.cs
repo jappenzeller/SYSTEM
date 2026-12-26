@@ -7,7 +7,7 @@ using UnityEngine;
 namespace SystemClient
 {
     /// <summary>
-    /// One thin line per mining_session row (local and remote): from the miner's capsule to the
+    /// One thin line per mining_session row (local and remote): from the front of the miner's probe to the
     /// source's live position, in the color of the miner's crystal. Created on insert, removed on
     /// delete. Hidden while either end is missing (miner offline or on another world, source not
     /// on the current world).
@@ -82,13 +82,13 @@ namespace SystemClient
             long now = (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / 10;
             foreach (var b in beams.Values)
             {
-                var capsule = registry.CapsuleOf(b.Row.Miner);
+                var origin = registry.BeamOrigin(b.Row.Miner); // the front of the probe's core
                 var source = conn.Db.Source.SourceId.Find(b.Row.SourceId);
-                bool visible = capsule != null && source != null && currentWorld.IsCurrent(source.WorldId);
+                bool visible = origin != null && source != null && currentWorld.IsCurrent(source.WorldId);
                 if (b.Line.enabled != visible) b.Line.enabled = visible;
                 if (!visible) continue;
 
-                b.Line.SetPosition(0, capsule.position);
+                b.Line.SetPosition(0, origin.Value);
                 b.Line.SetPosition(1, SourceRegistry.LivePosition(source, now));
                 UpdateColor(conn, b);
             }

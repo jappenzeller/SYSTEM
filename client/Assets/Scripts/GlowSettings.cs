@@ -15,6 +15,26 @@ namespace SystemClient
         [Tooltip("Disc color multiplier; above the bloom threshold so rings glow.")]
         public float discIntensity = 3f;
 
+        [Header("Disc body (visuals pass 3): semi-opaque, under the glow (SYSTEM/DiscBody)")]
+        [Tooltip("Body opacity of discs and storage orbitals (0 = glow only, as in pass 1).")]
+        [Range(0f, 1f)] public float discBodyOpacity = 0.7f;
+        [Tooltip("Body color brightness (keep below the bloom threshold; the glow on top blooms).")]
+        [Range(0f, 1.5f)] public float discBodyBrightness = 0.6f;
+
+        [Header("Storage orbital (visuals pass 3): glow by fill, pulse while reserved")]
+        [Tooltip("Glow intensity of an empty device (below bloom).")]
+        public float storageGlowEmpty = 0.15f;
+        [Tooltip("Glow intensity of a full device (just above the bloom threshold).")]
+        public float storageGlowFull = 1.7f;
+        [Tooltip("Extra glow at the reserved pulse's peak, and its period (s).")]
+        public float storageReservedPulse = 0.35f;
+        public float storagePulsePeriod = 1.6f;
+        [Tooltip("Color of an empty device's body.")]
+        public Color storageEmptyColor = new(0.55f, 0.58f, 0.65f, 1f);
+        [Tooltip("Device label: fully visible within this distance, gone beyond the end.")]
+        public float storageLabelFadeStart = 45f;
+        public float storageLabelFadeEnd = 60f;
+
         [Header("Size by count (transfers and flights): s = s0 · sqrt(n / reference), clamped")]
         [Tooltip("s0: scale of a 5-packet transfer (slice 5b scale).")]
         public float discBaseScale = 0.75f;

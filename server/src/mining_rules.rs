@@ -99,10 +99,34 @@ pub fn in_range(player: V3, source: V3) -> bool {
     geom::length(geom::sub(player, source)) <= MINING_RANGE
 }
 
+/// The primaries a player may start with (Jim, 2026-12-26): Red, Green, Blue. Secondaries
+/// come later through mixing or construction.
+pub const STARTING_CRYSTALS: [(f32, &str); 3] = [(wave::FREQ_RED, "Red"), (wave::FREQ_GREEN, "Green"), (wave::FREQ_BLUE, "Blue")];
+
+/// The starting crystal for a requested frequency: the primary of the same mode (exact
+/// frequency and name), or an error for anything else.
+pub fn starting_crystal(frequency: f32) -> Result<(f32, &'static str), String> {
+    STARTING_CRYSTALS
+        .iter()
+        .find(|(f, _)| wave::same_mode(*f, frequency))
+        .copied()
+        .ok_or_else(|| format!("Frequency {frequency} is not a starting color (Red, Green or Blue)"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wave::{FREQ_BLUE, FREQ_GREEN, FREQ_RED, total};
+    use crate::wave::{FREQ_BLUE, FREQ_CYAN, FREQ_GREEN, FREQ_MAGENTA, FREQ_RED, FREQ_YELLOW, total};
+
+    #[test]
+    fn starting_crystals_are_the_primaries() {
+        assert_eq!(starting_crystal(FREQ_RED).unwrap(), (FREQ_RED, "Red"));
+        assert_eq!(starting_crystal(FREQ_GREEN + 0.005).unwrap(), (FREQ_GREEN, "Green"));
+        assert_eq!(starting_crystal(FREQ_BLUE).unwrap().1, "Blue");
+        for f in [FREQ_YELLOW, FREQ_CYAN, FREQ_MAGENTA, 0.5] {
+            assert!(starting_crystal(f).is_err(), "{f}");
+        }
+    }
 
     fn s(f: f32, c: u32) -> Sample {
         Sample { frequency: f, amplitude: 1.0, phase: 0.0, count: c }

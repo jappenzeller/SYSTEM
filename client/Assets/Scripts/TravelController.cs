@@ -10,7 +10,7 @@ namespace SystemClient
     /// the charge menu since M1a final). "Under" = within TravelRange of the anchor
     /// normalize(SpherePosition) × 301 of the nearest spire on the current world (same rule as
     /// the server). The server checks status and links; its errors show on the HUD message
-    /// line. Travel holds the local capsule until the player row arrives on the new
+    /// line. Travel holds the local avatar until the player row arrives on the new
     /// world (see LocalPlayerController.BeginHold).
     /// </summary>
     public sealed class TravelController : MonoBehaviour
@@ -57,11 +57,11 @@ namespace SystemClient
             if (!travel) return;
             if (bootstrap.Connection == null || bootstrap.LocalIdentity is not Identity me) return;
             var controller = registry.LocalController;
-            var capsule = registry.CapsuleOf(me);
-            if (controller == null || capsule == null || controller.Holding) return;
+            var avatar = registry.AvatarOf(me);
+            if (controller == null || avatar == null || controller.Holding) return;
 
             if (currentWorld.WorldId is not uint world) return;
-            var spire = NearestSpire(bootstrap.Connection, world, capsule.position, out float distance);
+            var spire = NearestSpire(bootstrap.Connection, world, avatar.position, out float distance);
             if (spire == null) return;
             if (distance > TravelRange)
             {

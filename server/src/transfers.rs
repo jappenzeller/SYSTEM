@@ -1008,18 +1008,16 @@ pub fn send_from_storage(ctx: &ReducerContext, device_id: u64, composition: Vec<
             if t.charge >= rules::CHARGE_MAX {
                 return Err(format!("The {} tunnel is already full", s.direction));
             }
-            // Fee nodes: the route's nodes before the target (same world, so no crossing).
+            // Fee nodes: every Active link on the route before the target (same world, so no
+            // crossing). A link at 100 now may have decayed by the time the batches pass, so
+            // it counts too; extra packets come back as leftovers.
             let (route, _) = device_plan(ctx, &g, &src, target).map_err(|e| format!("Can't send: {e}"))?;
             let out = &route[..route.len().div_ceil(2).saturating_sub(1)];
-            let rates: Vec<f32> = out
+            let active: Vec<bool> = out
                 .iter()
-                .enumerate()
-                .filter_map(|(i, id)| {
-                    let nt = ctx.db.tunnel().spire_id().find(*id)?;
-                    (nt.status == TunnelStatus::Active && nt.charge < rules::CHARGE_MAX)
-                        .then(|| rules::fee_rate(i == 0, false, tuning.fee_first_node, tuning.fee_later_node, tuning.fee_world_crossing))
-                })
+                .map(|id| ctx.db.tunnel().spire_id().find(*id).is_some_and(|nt| nt.status == TunnelStatus::Active))
                 .collect();
+            let rates = rules::margin_rates(&active, tuning.fee_first_node, tuning.fee_later_node);
             let useful = rules::charge_send(&send, Some(freq), t.status == TunnelStatus::Active, t.charge, w3, &rates, tuning.device_stream_per_pulse);
             if useful.is_empty() {
                 return Err(if t.status == TunnelStatus::Active {

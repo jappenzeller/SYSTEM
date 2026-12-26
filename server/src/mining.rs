@@ -204,13 +204,11 @@ pub fn choose_starting_crystal(ctx: &ReducerContext, frequency: f32) -> Result<(
     if ctx.db.player().identity().find(sender).is_none() {
         return Err("No player row for this identity (join first)".into());
     }
+    // The color first (input before state), so the rule is checkable by any account.
+    let (base, name) = crate::mining_rules::starting_crystal(frequency)?;
     if ctx.db.crystal().owner().filter(sender).next().is_some() {
         return Err("You already have a starting crystal".into());
     }
-    let Some(&(base, name)) = wave::BASE_FREQUENCIES.iter().find(|(f, _)| wave::same_mode(*f, frequency))
-    else {
-        return Err(format!("Frequency {frequency} is not one of the six base colors"));
-    };
     ctx.db.crystal().insert(Crystal { crystal_id: 0, owner: sender, frequency: base, created_at: ctx.timestamp });
     if ctx.db.inventory().owner().find(sender).is_none() {
         ctx.db.inventory().insert(Inventory {

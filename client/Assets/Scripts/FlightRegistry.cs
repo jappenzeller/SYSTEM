@@ -8,7 +8,7 @@ namespace SystemClient
     /// <summary>
     /// One small glowing wave-packet disc per packet_flight row (any owner), on the shared disc
     /// material. Placed at lerp(FromPosition, owner's current position, progress), with
-    /// progress from DepartedAt / ArrivesAt (clamped). The owner's position is their capsule, or
+    /// progress from DepartedAt / ArrivesAt (clamped). The owner's position is their avatar, or
     /// their stored row position if they are offline (flights of offline players still land).
     /// Shown only while the owner is on the current world and the source (if it still exists) is too.
     ///
@@ -201,8 +201,8 @@ namespace SystemClient
 
         Vector3? OwnerPosition(PacketFlight row)
         {
-            var capsule = registry.CapsuleOf(row.Owner);
-            if (capsule != null) return capsule.position;
+            var avatar = registry.AvatarOf(row.Owner);
+            if (avatar != null) return avatar.position;
             var player = bootstrap.Connection?.Db.Player.Identity.Find(row.Owner);
             if (player == null) return null;
             return new Vector3(player.Position.X, player.Position.Y, player.Position.Z);

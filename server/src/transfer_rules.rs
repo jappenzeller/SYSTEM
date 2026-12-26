@@ -343,6 +343,20 @@ pub fn send_with_margin(need: u32, rates: &[f32], batch: u32) -> Option<u32> {
     None
 }
 
+/// The fee rates the "send what's needed" margin assumes for a route's nodes before the
+/// target (`active[i]`: that node's tunnel is an Active link). Every Active link counts, also
+/// one at 100 now, because links decay while the batches travel (visuals pass 3; M1a final
+/// counted only links below 100 and fell short when +R decayed mid-trip). Same world, so no
+/// crossing.
+pub fn margin_rates(active: &[bool], first: f32, later: f32) -> Vec<f32> {
+    active
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| **a)
+        .map(|(i, _)| fee_rate(i == 0, false, first, later, 0.0))
+        .collect()
+}
+
 /// What a charge send should carry from `have`: the packets the tunnel would take
 /// (`direct_charge`: growth its own color only, an Active link any non-complement, best
 /// efficiency first, up to its deficit), plus a margin for the fees at `fee_rates` (the
@@ -441,6 +455,16 @@ mod tests {
         assert!(t > 500 && t < 530, "about 4 % more: {t}");
         // Impossible rates give None.
         assert_eq!(send_with_margin(10, &[1.0], 50), None);
+    }
+
+    #[test]
+    fn margin_counts_every_active_link() {
+        // First node Active (even at 100), second Inactive, third Active.
+        assert_eq!(margin_rates(&[true, false, true], 0.01, 0.02), vec![0.01, 0.02]);
+        assert!(margin_rates(&[false, false], 0.01, 0.02).is_empty());
+        // The M1a final case: +G (first, 0.01) and +R (later, 0.02) both Active: 415 needs more than 424.
+        let t = send_with_margin(415, &margin_rates(&[true, false, true, false], 0.01, 0.02), 50).unwrap();
+        assert!(t > 424, "{t}");
     }
 
     #[test]

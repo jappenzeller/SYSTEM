@@ -97,6 +97,7 @@ namespace SystemClient
                         .AddQuery(q => q.From.DeviceStream())
                         .AddQuery(q => q.From.WorldState())
                         .AddQuery(q => q.From.Tuning())
+                        .AddQuery(q => q.From.BotAccount())
                         .Subscribe();
                 })
                 .OnConnectError(e =>

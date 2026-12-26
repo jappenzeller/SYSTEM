@@ -14,7 +14,7 @@ public sealed class BotConfig
     /// <summary>Test only: once the bot's row exists, call join again and log the expected "already joined" error.</summary>
     public bool TestDoubleJoin { get; set; } = false;
     /// <summary>
-    /// Starting crystal color (Red, Yellow, Green, Cyan, Blue, Magenta). Empty: by bot name,
+    /// Starting crystal color: Red, Green or Blue only (other colors are refused with a log line). Empty: by bot name,
     /// Bot1 Green, Bot2 Red, Bot3 Blue, any other Green. Only used for choose_starting_crystal
     /// when the bot has no crystal yet; afterwards the bot mines with the crystal its server
     /// rows hold.
@@ -99,10 +99,16 @@ public sealed class BotConfig
         }
     }
 
-    public string ResolvedCrystalColor => CrystalColor.Length > 0 ? CrystalColor : BotName switch
+    public string ResolvedCrystalColor => CrystalColor.Length > 0 ? CrystalColor : DefaultCrystalColor;
+
+    /// <summary>The starting color by bot name: Bot2 Red, Bot3 Blue, any other Green.</summary>
+    public string DefaultCrystalColor => BotName switch
     {
         "Bot2" => "Red",
         "Bot3" => "Blue",
         _ => "Green",
     };
+
+    /// <summary>The colors a starting crystal may have (primaries only).</summary>
+    public static readonly string[] StartingColors = { "Red", "Green", "Blue" };
 }
